@@ -413,9 +413,9 @@ function CheckoutContent() {
               setIsPaymentModalOpen(false)
               router.push(`/${locale}/order-tracking/${createdOrder.orderNumber || createdOrder.id}?access=${createdOrder.paymentAccessToken}`)
             }}
-            orderNumber={createdOrder.orderNumber || createdOrder.id}
+            orderNumber={createdOrder.orderNumber}
             paymentAccessToken={createdOrder.paymentAccessToken}
-            totalVND={createdOrder.totalVND || totalAmount}
+            totalVND={createdOrder.totalVND}
             paymentSettings={paymentSettings}
             onSuccess={(updated) => {
               setIsPaymentModalOpen(false)

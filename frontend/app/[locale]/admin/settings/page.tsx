@@ -435,7 +435,7 @@ export default function SettingsPage() {
 
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-semibold text-neutral-700">
-                    {locale === 'vi' ? 'Hướng dẫn chuyển khoản' : 'Transfer Instructions'}
+                    {locale === 'vi' ? 'Ghi chú chuyển khoản cho khách' : 'Transfer note for customers'}
                   </label>
                   <Textarea
                     value={paymentSettings.transferInstruction}

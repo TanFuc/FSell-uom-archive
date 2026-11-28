@@ -1,12 +1,14 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   X,
   Copy,
   Check,
   Upload,
   QrCode,
+  Download,
+  Maximize2,
   Building,
   User,
   CheckCircle2,
@@ -54,6 +56,8 @@ export function PaymentTransferModal({
   const [uploading, setUploading] = useState(false)
   const [uploadSuccess, setUploadSuccess] = useState(false)
   const [qrAttempt, setQrAttempt] = useState(0)
+  const [downloadingQr, setDownloadingQr] = useState(false)
+  const zoomDialog = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
     setQrAttempt(0)
@@ -136,7 +140,7 @@ export function PaymentTransferModal({
   }
 
   // Each order gets its own QR with its exact amount and transfer memo.
-  const bankName = paymentSettings?.bankName || 'MB Bank'
+  const bankName = paymentSettings?.bankName || ''
   const bankId = paymentSettings?.bankId || (bankName === 'MB Bank' ? 'MB' : '')
   const accountNumber = paymentSettings?.accountNumber || ''
   const accountHolder = paymentSettings?.accountHolder || ''
@@ -159,6 +163,45 @@ export function PaymentTransferModal({
     if (qrAttempt === 2 && rawQrUrl.startsWith('/uploads')) return `http://localhost:3006${rawQrUrl}`
     return null
   })()
+
+  const downloadQr = async () => {
+    if (!qrImageUrl) return
+    setDownloadingQr(true)
+    let sourceUrl: string | undefined
+    try {
+      const response = await fetch(qrImageUrl)
+      if (!response.ok) throw new Error('QR download failed')
+      const source = await response.blob()
+      if (!source.type.startsWith('image/')) throw new Error('Invalid QR image')
+      sourceUrl = URL.createObjectURL(source)
+      const image = new Image()
+      image.src = sourceUrl
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = image.naturalWidth
+      canvas.height = image.naturalHeight
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('Canvas unavailable')
+      context.fillStyle = '#fff'
+      context.fillRect(0, 0, canvas.width, canvas.height)
+      context.drawImage(image, 0, 0)
+      const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+      if (!png) throw new Error('PNG export failed')
+      const downloadUrl = URL.createObjectURL(png)
+      const link = document.createElement('a')
+      link.href = downloadUrl
+      link.download = `VietQR-${orderNumber}.png`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 30000)
+    } catch {
+      toast.error('Không tải được ảnh QR. Hãy mở ảnh gốc để lưu hoặc chuyển khoản theo thông tin bên dưới.')
+    } finally {
+      if (sourceUrl) URL.revokeObjectURL(sourceUrl)
+      setDownloadingQr(false)
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
@@ -190,7 +233,7 @@ export function PaymentTransferModal({
           </button>
         </div>
 
-        <div className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
+        <div className="space-y-6 max-h-[calc(100dvh_-_8rem)] overflow-y-auto p-4 sm:p-6">
           {uploadSuccess ? (
             <div className="py-8 text-center space-y-4">
               <div className="w-14 h-14 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mx-auto border border-emerald-200">
@@ -216,9 +259,9 @@ export function PaymentTransferModal({
             <>
               {/* Box 1: QR Code & Thông tin chuyển khoản */}
               <div className="bg-[#FAF9F6] border border-stone-200 p-5 rounded-none sm:rounded-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
+                <div className="space-y-5">
                   {/* Mã QR */}
-                  <div className="sm:col-span-5 flex flex-col items-center justify-center text-center border-b sm:border-b-0 sm:border-r border-stone-200 pb-4 sm:pb-0 sm:pr-4">
+                  <div className="flex flex-col items-center gap-3 border-b border-stone-200 pb-4 text-center">
                     {qrImageUrl ? (
                       <div className="bg-white p-2.5 border border-stone-200 shadow-sm max-w-[200px]">
                         <img
@@ -233,24 +276,30 @@ export function PaymentTransferModal({
                     ) : (
                       <div className="w-40 h-40 bg-stone-100 border border-dashed border-stone-300 flex flex-col items-center justify-center text-stone-400 p-3">
                         <QrCode className="w-10 h-10 mb-2 opacity-40" />
-                        <span className="text-[11px] text-center">Chuyển khoản theo STK bên cạnh</span>
+                        <span className="text-xs text-center">Ảnh QR chưa hiển thị. Chuyển khoản theo thông tin bên dưới.</span>
                       </div>
                     )}
-                    <p className="text-[11px] text-stone-500 mt-2 font-thin flex items-center gap-1">
-                      <QrCode className="w-3.5 h-3.5 text-[#8C7E6A]" />
-                      {qrImageUrl ? 'Quét mã để thanh toán nhanh' : 'Chuyển khoản đúng số tiền và nội dung bên cạnh'}
-                    </p>
+                    {qrImageUrl && (
+                      <div className="flex w-full flex-wrap justify-center gap-2">
+                        <button type="button" onClick={() => zoomDialog.current?.showModal()} className="inline-flex min-h-11 items-center gap-2 border border-stone-300 px-3 text-xs">
+                          <Maximize2 className="h-4 w-4" aria-hidden="true" /> Phóng to QR
+                        </button>
+                        <button type="button" onClick={downloadQr} disabled={downloadingQr} className="inline-flex min-h-11 items-center gap-2 bg-[#4A4238] px-3 text-xs text-white disabled:opacity-60">
+                          <Download className="h-4 w-4" aria-hidden="true" /> {downloadingQr ? 'Đang tải…' : 'Tải QR'}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Thông tin tài khoản */}
-                  <div className="sm:col-span-7 space-y-2.5 text-xs font-thin">
+                  <div className="grid min-w-0 gap-3 text-sm sm:grid-cols-2">
                     <div>
                       <span className="text-[10px] uppercase tracking-wider text-stone-400 block font-thin">
                         Ngân hàng
                       </span>
                       <div className="font-light text-[#4A4238] flex items-center gap-1.5 mt-0.5">
                         <Building className="w-3.5 h-3.5 text-[#8C7E6A]" />
-                        <span>{bankName}</span>
+                        <span className="min-w-0 break-words">{bankName || 'Liên hệ cửa hàng'}</span>
                       </div>
                     </div>
 
@@ -259,7 +308,7 @@ export function PaymentTransferModal({
                         Số tài khoản
                       </span>
                       <div className="flex items-center justify-between bg-white px-2.5 py-1.5 border border-stone-200 mt-0.5">
-                        <span className="font-mono font-light text-sm text-[#4A4238]">
+                        <span className="min-w-0 break-all font-mono font-light text-sm text-[#4A4238]">
                           {accountNumber || '(Liên hệ Admin)'}
                         </span>
                         {accountNumber && (
@@ -285,7 +334,7 @@ export function PaymentTransferModal({
                       </span>
                       <div className="font-light uppercase tracking-wider text-[#4A4238] flex items-center gap-1.5 mt-0.5">
                         <User className="w-3.5 h-3.5 text-[#8C7E6A]" />
-                        <span>{accountHolder}</span>
+                        <span className="break-words">{accountHolder || 'Liên hệ cửa hàng'}</span>
                       </div>
                     </div>
 
@@ -312,12 +361,12 @@ export function PaymentTransferModal({
                       </div>
                     </div>
 
-                    <div>
+                    <div className="sm:col-span-2">
                       <span className="text-[10px] uppercase tracking-wider text-stone-400 block font-thin">
                         Nội dung chuyển khoản (Bắt buộc)
                       </span>
                       <div className="flex items-center justify-between bg-amber-50/70 border border-amber-200 px-2.5 py-1.5 mt-0.5">
-                        <span className="font-mono font-light text-xs text-amber-900">
+                        <span className="min-w-0 break-words font-mono text-sm text-amber-900">
                           {transferContent}
                         </span>
                         <button
@@ -338,9 +387,10 @@ export function PaymentTransferModal({
                 </div>
 
                 {paymentSettings?.transferInstruction && (
-                  <p className="mt-4 pt-3 border-t border-stone-200 text-[11px] text-stone-500 italic font-thin">
-                    {paymentSettings.transferInstruction}
-                  </p>
+                  <div className="mt-4 border-t border-stone-200 pt-3 text-sm text-stone-600">
+                    <p className="font-medium">Ghi chú chuyển khoản</p>
+                    <p className="mt-1 whitespace-pre-wrap break-words">{paymentSettings.transferInstruction}</p>
+                  </div>
                 )}
               </div>
 
@@ -443,6 +493,23 @@ export function PaymentTransferModal({
           )}
         </div>
       </div>
+      {qrImageUrl && (
+        <dialog ref={zoomDialog} aria-label="Mã QR chuyển khoản phóng to" className="m-auto max-h-[calc(100dvh_-_2rem)] w-[calc(100%_-_2rem)] max-w-lg overflow-auto bg-white p-4 shadow-xl backdrop:bg-black/70">
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <strong className="text-sm">Mã QR chuyển khoản</strong>
+            <button type="button" aria-label="Đóng ảnh QR" onClick={() => zoomDialog.current?.close()} className="grid h-11 w-11 place-items-center">
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <img src={qrImageUrl} alt="Mã QR chuyển khoản" className="mx-auto max-h-[65dvh] w-full object-contain" />
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-sm">
+            <button type="button" onClick={downloadQr} disabled={downloadingQr} className="min-h-11 bg-[#4A4238] px-4 text-white disabled:opacity-60">
+              {downloadingQr ? 'Đang tải…' : 'Tải QR'}
+            </button>
+            <a href={qrImageUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center underline">Mở ảnh gốc</a>
+          </div>
+        </dialog>
+      )}
     </div>
   )
 }
