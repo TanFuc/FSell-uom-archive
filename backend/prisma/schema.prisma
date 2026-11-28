@@ -418,6 +418,7 @@ model PaymentSettings {
   id                  String   @id @default("singleton")
   qrCodeUrl           String?  @db.Text
   bankName            String?  @default("")
+  bankId              String?  @default("")
   accountNumber       String?  @default("")
   accountHolder       String?  @default("")
   transferInstruction String?  @db.Text

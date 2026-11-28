@@ -2,7 +2,9 @@ import { ApiPropertyOptional } from '@nestjs/swagger'
 import { IsArray, IsObject, IsOptional, IsString } from 'class-validator'
 
 export class UpdatePaymentSettingsDto {
-  @ApiPropertyOptional({ description: 'Mẫu nội dung chuyển khoản; dùng {orderNumber} và {totalVND}' })
+  @ApiPropertyOptional({
+    description: 'Mẫu nội dung chuyển khoản; dùng {orderNumber} và {totalVND}',
+  })
   @IsOptional()
   @IsArray()
   @IsObject({ each: true })
@@ -21,6 +23,11 @@ export class UpdatePaymentSettingsDto {
   @IsOptional()
   @IsString()
   bankName?: string
+
+  @ApiPropertyOptional({ description: 'Mã VietQR hoặc BIN ngân hàng, ví dụ MB hoặc 970422' })
+  @IsOptional()
+  @IsString()
+  bankId?: string
 
   @ApiPropertyOptional({ description: 'Số tài khoản ngân hàng' })
   @IsOptional()

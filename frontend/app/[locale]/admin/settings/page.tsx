@@ -21,8 +21,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
 import { api } from '@/lib/api'
 import { DEFAULT_SOCIAL_LINKS, DEFAULT_EXCHANGE_RATE } from '@/lib/constants'
-import { getImageUrl } from '@/lib/utils'
-import { FileUpload } from '@/components/FileUpload'
+import { getTransferContent, getVietQrUrl } from '@/lib/payment-qr'
 import { QrCode, Building, CreditCard, User, Trash2 } from 'lucide-react'
 import { GlobalCacheManager } from '@/components/admin/GlobalCacheManager'
 
@@ -50,11 +49,13 @@ export default function SettingsPage() {
   const [paymentSettings, setPaymentSettings] = useState({
     qrCodeUrl: '',
     bankName: 'MB Bank',
+    bankId: 'MB',
     accountNumber: '',
     accountHolder: '',
-    transferInstruction: 'Vui lòng ghi rõ nội dung chuyển khoản là [Mã đơn hàng] để hệ thống xử lý nhanh chóng.',
-    transferTemplates: [] as { id: string; name: string; content: string }[],
-    activeTemplateId: '',
+    transferInstruction:
+      'Vui lòng ghi rõ nội dung chuyển khoản là [Mã đơn hàng] để hệ thống xử lý nhanh chóng.',
+    transferTemplates: [{ id: 'default', name: 'Mã đơn hàng', content: '{orderNumber}' }],
+    activeTemplateId: 'default',
   })
   const [isSavingPayment, setIsSavingPayment] = useState(false)
   const [cacheVersion, setCacheVersion] = useState('v1.0')
@@ -76,7 +77,7 @@ export default function SettingsPage() {
           api.getSocialLinks(),
           api.getExchangeRate(),
           api.getPaymentSettings(),
-          api.getSiteContent().catch(() => ({} as any)),
+          api.getSiteContent().catch(() => ({}) as any),
         ])
 
         if (siteContent && siteContent['system.client_cache_version']) {
@@ -94,11 +95,16 @@ export default function SettingsPage() {
           setPaymentSettings({
             qrCodeUrl: payment.qrCodeUrl || '',
             bankName: payment.bankName || 'MB Bank',
+            bankId: payment.bankId || (payment.bankName === 'MB Bank' ? 'MB' : ''),
             accountNumber: payment.accountNumber || '',
             accountHolder: payment.accountHolder || '',
             transferInstruction: payment.transferInstruction || '',
-            transferTemplates: Array.isArray(payment.transferTemplates) ? payment.transferTemplates : [],
-            activeTemplateId: payment.activeTemplateId || '',
+            transferTemplates:
+              Array.isArray(payment.transferTemplates) && payment.transferTemplates.length
+                ? payment.transferTemplates
+                : [{ id: 'default', name: 'Mã đơn hàng', content: '{orderNumber}' }],
+            activeTemplateId:
+              payment.activeTemplateId || (payment.transferTemplates?.[0]?.id ?? 'default'),
           })
         }
       } catch (error) {
@@ -113,23 +119,64 @@ export default function SettingsPage() {
 
   const onSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (
+      !paymentSettings.bankId.trim() ||
+      !paymentSettings.accountNumber.trim() ||
+      !paymentSettings.accountHolder.trim()
+    ) {
+      toast({
+        title: 'Thiếu thông tin ngân hàng',
+        description: 'Nhập mã VietQR, số tài khoản và tên chủ tài khoản.',
+        variant: 'destructive',
+      })
+      return
+    }
+    if (
+      !paymentSettings.transferTemplates.some(
+        (item) => item.id === paymentSettings.activeTemplateId,
+      )
+    ) {
+      toast({
+        title: 'Chưa chọn mẫu nội dung',
+        description: 'Chọn mẫu nội dung chuyển khoản đang dùng.',
+        variant: 'destructive',
+      })
+      return
+    }
     setIsSavingPayment(true)
     try {
       await api.updatePaymentSettings(paymentSettings)
       toast({
         title: locale === 'vi' ? 'Thành công' : 'Success',
-        description: locale === 'vi' ? 'Đã lưu cấu hình thanh toán chuyển khoản' : 'Payment settings saved',
+        description:
+          locale === 'vi' ? 'Đã lưu cấu hình thanh toán chuyển khoản' : 'Payment settings saved',
       })
-    } catch {
+    } catch (error: any) {
       toast({
         title: locale === 'vi' ? 'Lỗi' : 'Error',
-        description: locale === 'vi' ? 'Không thể lưu cấu hình thanh toán' : 'Failed to save payment settings',
+        description:
+          error?.response?.data?.message ||
+          (locale === 'vi' ? 'Không thể lưu cấu hình thanh toán' : 'Failed to save payment settings'),
         variant: 'destructive',
       })
     } finally {
       setIsSavingPayment(false)
     }
   }
+
+  const previewContent = getTransferContent(
+    paymentSettings.transferTemplates,
+    paymentSettings.activeTemplateId,
+    'UOM-123456',
+    150000,
+  )
+  const previewQrUrl = getVietQrUrl(
+    paymentSettings.bankId,
+    paymentSettings.accountNumber,
+    paymentSettings.accountHolder,
+    150000,
+    previewContent,
+  )
 
   const onSubmitSocial = async (data: SocialLinksFormValues) => {
     setIsSavingSocial(true)
@@ -295,92 +342,27 @@ export default function SettingsPage() {
         </Card>
 
         {/* Cài đặt Thanh toán chuyển khoản (Mã QR & Tài khoản ngân hàng) */}
-        <Card className="border border-neutral-200 shadow-xs">
+        <Card className="shadow-xs border border-neutral-200">
           <CardHeader>
             <div className="flex items-center gap-2">
-              <QrCode className="w-5 h-5 text-[#8C7E6A]" />
-              <CardTitle className="uppercase tracking-wide text-sm font-semibold">
+              <QrCode className="h-5 w-5 text-[#8C7E6A]" />
+              <CardTitle className="text-sm font-semibold uppercase tracking-wide">
                 {locale === 'vi' ? 'Thanh toán chuyển khoản & Mã QR' : 'Bank Transfer & QR Code'}
               </CardTitle>
             </div>
             <CardDescription>
               {locale === 'vi'
-                ? 'Tải lên mã QR của cửa hàng và cấu hình số tài khoản ngân hàng để khách hàng chuyển tiền lúc đặt hàng (Non-COD).'
-                : 'Upload shop QR code and configure bank account info for customer bank transfer orders.'}
+                ? 'Mã VietQR được tạo riêng cho mỗi đơn với đúng số tiền và nội dung chuyển khoản.'
+                : 'A VietQR code is generated for each order with its exact amount and transfer memo.'}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={onSubmitPayment} className="space-y-6">
-              {/* Ảnh Mã QR */}
-              <div className="space-y-3">
-                <label className="text-xs font-semibold uppercase tracking-wider text-neutral-700 block">
-                  {locale === 'vi' ? 'Ảnh Mã QR Chuyển khoản' : 'QR Code Image'}
-                </label>
-
-                {paymentSettings.qrCodeUrl ? (
-                  <div className="flex items-center gap-4 p-3 bg-neutral-50 border border-neutral-200 max-w-md">
-                    <div className="w-24 h-24 bg-white border border-neutral-200 p-1 flex items-center justify-center shrink-0">
-                      <img
-                        src={getImageUrl(paymentSettings.qrCodeUrl)}
-                        alt="QR Code"
-                        onError={(e) => {
-                          const target = e.currentTarget
-                          const raw = paymentSettings.qrCodeUrl || ''
-                          if (!target.dataset.triedFallback && raw.startsWith('/uploads')) {
-                            target.dataset.triedFallback = '1'
-                            target.src = raw.startsWith('http') ? raw : `http://localhost:3006${raw}`
-                          } else if (target.dataset.triedFallback === '1' && raw.startsWith('/uploads')) {
-                            target.dataset.triedFallback = '2'
-                            target.src = raw
-                          }
-                        }}
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <p className="text-xs text-neutral-600">
-                        {locale === 'vi'
-                          ? 'Mã QR đang hoạt động trên trang thanh toán của khách hàng.'
-                          : 'Active QR code displayed at checkout.'}
-                      </p>
-                      <Button
-                        type="button"
-                        variant="destructive"
-                        size="sm"
-                        className="h-7 text-xs flex items-center gap-1"
-                        onClick={() => setPaymentSettings((prev) => ({ ...prev, qrCodeUrl: '' }))}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{locale === 'vi' ? 'Xóa ảnh' : 'Remove'}</span>
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="max-w-md">
-                    <FileUpload
-                      onUploadSuccess={(url) => {
-                        setPaymentSettings((prev) => ({ ...prev, qrCodeUrl: url }))
-                        toast({
-                          title: locale === 'vi' ? 'Đã tải ảnh lên' : 'Image uploaded',
-                          description: locale === 'vi' ? 'Nhấn "Lưu cấu hình thanh toán" để áp dụng.' : 'Click Save to apply.',
-                        })
-                      }}
-                      folder="payments"
-                    />
-                    <p className="text-[11px] text-neutral-400 mt-1">
-                      {locale === 'vi'
-                        ? 'Nếu không tải ảnh lên, hệ thống sẽ tự động tạo VietQR theo Số tài khoản & Ngân hàng bên dưới.'
-                        : 'If no image is uploaded, VietQR will be automatically generated from bank info.'}
-                    </p>
-                  </div>
-                )}
-              </div>
-
               {/* Thông tin tài khoản ngân hàng */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-2xl">
+              <div className="grid max-w-2xl grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-neutral-700 flex items-center gap-1.5">
-                    <Building className="w-3.5 h-3.5 text-[#8C7E6A]" />
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-neutral-700">
+                    <Building className="h-3.5 w-3.5 text-[#8C7E6A]" />
                     <span>{locale === 'vi' ? 'Tên ngân hàng' : 'Bank Name'}</span>
                   </label>
                   <Input
@@ -395,8 +377,33 @@ export default function SettingsPage() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-neutral-700 flex items-center gap-1.5">
-                    <CreditCard className="w-3.5 h-3.5 text-[#8C7E6A]" />
+                  <label className="text-xs font-semibold text-neutral-700">
+                    {locale === 'vi' ? 'Mã ngân hàng VietQR' : 'VietQR Bank ID'}
+                  </label>
+                  <Input
+                    value={paymentSettings.bankId}
+                    onChange={(e) =>
+                      setPaymentSettings((prev) => ({ ...prev, bankId: e.target.value.trim() }))
+                    }
+                    placeholder="MB, VCB hoặc mã BIN 6 số"
+                    pattern="([0-9]{6}|[A-Za-z0-9]{2,20})"
+                    className="font-mono text-xs"
+                    required
+                  />
+                  <p className="text-[11px] text-neutral-500">
+                    {locale === 'vi'
+                      ? 'Dùng mã viết tắt hoặc mã BIN trong danh sách VietQR.'
+                      : 'Use the bank abbreviation or six-digit BIN from VietQR.'}
+                    {' '}
+                    <a href="https://www.vietqr.io/api-bank" target="_blank" rel="noreferrer" className="underline">
+                      {locale === 'vi' ? 'Tra cứu mã ngân hàng' : 'Find bank ID'}
+                    </a>
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-neutral-700">
+                    <CreditCard className="h-3.5 w-3.5 text-[#8C7E6A]" />
                     <span>{locale === 'vi' ? 'Số tài khoản' : 'Account Number'}</span>
                   </label>
                   <Input
@@ -405,14 +412,14 @@ export default function SettingsPage() {
                       setPaymentSettings((prev) => ({ ...prev, accountNumber: e.target.value }))
                     }
                     placeholder="Ví dụ: 0987654321..."
-                    className="text-xs font-mono font-medium"
+                    className="font-mono text-xs font-medium"
                     required
                   />
                 </div>
 
-                <div className="sm:col-span-2 space-y-1.5">
-                  <label className="text-xs font-semibold text-neutral-700 flex items-center gap-1.5">
-                    <User className="w-3.5 h-3.5 text-[#8C7E6A]" />
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-neutral-700">
+                    <User className="h-3.5 w-3.5 text-[#8C7E6A]" />
                     <span>{locale === 'vi' ? 'Tên chủ tài khoản' : 'Account Holder Name'}</span>
                   </label>
                   <Input
@@ -421,12 +428,12 @@ export default function SettingsPage() {
                       setPaymentSettings((prev) => ({ ...prev, accountHolder: e.target.value }))
                     }
                     placeholder="Ví dụ: NGUYEN VAN A / UOM ARCHIVE..."
-                    className="text-xs uppercase font-medium"
+                    className="text-xs font-medium uppercase"
                     required
                   />
                 </div>
 
-                <div className="sm:col-span-2 space-y-1.5">
+                <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-semibold text-neutral-700">
                     {locale === 'vi' ? 'Hướng dẫn chuyển khoản' : 'Transfer Instructions'}
                   </label>
@@ -440,41 +447,151 @@ export default function SettingsPage() {
                     }
                     rows={2}
                     placeholder="Vui lòng ghi rõ nội dung chuyển khoản là [Mã đơn hàng] để hệ thống xử lý nhanh chóng."
-                    className="text-xs resize-none"
+                    className="resize-none text-xs"
                   />
                 </div>
               </div>
 
               <div className="space-y-4 border-t border-neutral-200 pt-5">
                 <div>
-                  <h3 className="text-sm font-semibold text-[#4A4238]">Mẫu nội dung chuyển khoản</h3>
-                  <p className="text-xs text-neutral-500">Dùng {'{orderNumber}'} cho mã đơn và {'{totalVND}'} cho số tiền. Chọn một mẫu để hiển thị cạnh QR.</p>
+                  <h3 className="text-sm font-semibold text-[#4A4238]">
+                    Mẫu nội dung chuyển khoản
+                  </h3>
+                  <p className="text-xs text-neutral-500">
+                    Dùng {'{orderNumber}'} cho mã đơn và {'{totalVND}'} cho số tiền. Nội dung không
+                    dấu, tối đa 50 ký tự sau khi thay biến; mẫu đang dùng được đưa vào QR của từng
+                    đơn.
+                  </p>
                 </div>
                 {paymentSettings.transferTemplates.map((template, index) => (
-                  <div key={template.id} className="grid gap-3 rounded border border-neutral-200 p-3 sm:grid-cols-[1fr_2fr_auto]">
-                    <Input aria-label="Tên mẫu" value={template.name} placeholder="Tên mẫu" onChange={(event) => setPaymentSettings((prev) => ({ ...prev, transferTemplates: prev.transferTemplates.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item) }))} />
-                    <Input aria-label="Nội dung mẫu" value={template.content} placeholder="VD: UOM {orderNumber}" onChange={(event) => setPaymentSettings((prev) => ({ ...prev, transferTemplates: prev.transferTemplates.map((item, itemIndex) => itemIndex === index ? { ...item, content: event.target.value } : item) }))} />
+                  <div
+                    key={template.id}
+                    className="grid gap-3 rounded border border-neutral-200 p-3 sm:grid-cols-[1fr_2fr_auto]"
+                  >
+                    <Input
+                      aria-label="Tên mẫu"
+                      value={template.name}
+                      placeholder="Tên mẫu"
+                      onChange={(event) =>
+                        setPaymentSettings((prev) => ({
+                          ...prev,
+                          transferTemplates: prev.transferTemplates.map((item, itemIndex) =>
+                            itemIndex === index ? { ...item, name: event.target.value } : item,
+                          ),
+                        }))
+                      }
+                    />
+                    <Input
+                      aria-label="Nội dung mẫu"
+                      value={template.content}
+                      placeholder="VD: UOM {orderNumber}"
+                      onChange={(event) =>
+                        setPaymentSettings((prev) => ({
+                          ...prev,
+                          transferTemplates: prev.transferTemplates.map((item, itemIndex) =>
+                            itemIndex === index ? { ...item, content: event.target.value } : item,
+                          ),
+                        }))
+                      }
+                    />
                     <div className="flex items-center gap-2">
-                      <label className="flex items-center gap-1 text-xs whitespace-nowrap"><input type="radio" name="activeTemplate" checked={paymentSettings.activeTemplateId === template.id} onChange={() => setPaymentSettings((prev) => ({ ...prev, activeTemplateId: template.id }))} /> Đang dùng</label>
-                      <Button type="button" size="sm" variant="outline" aria-label="Xóa mẫu" onClick={() => setPaymentSettings((prev) => ({ ...prev, transferTemplates: prev.transferTemplates.filter((item) => item.id !== template.id), activeTemplateId: prev.activeTemplateId === template.id ? '' : prev.activeTemplateId }))}><Trash2 className="h-4 w-4" /></Button>
+                      <label className="flex items-center gap-1 whitespace-nowrap text-xs">
+                        <input
+                          type="radio"
+                          name="activeTemplate"
+                          checked={paymentSettings.activeTemplateId === template.id}
+                          onChange={() =>
+                            setPaymentSettings((prev) => ({
+                              ...prev,
+                              activeTemplateId: template.id,
+                            }))
+                          }
+                        />{' '}
+                        Đang dùng
+                      </label>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        aria-label="Xóa mẫu"
+                        onClick={() =>
+                          setPaymentSettings((prev) => ({
+                            ...prev,
+                            transferTemplates: prev.transferTemplates.filter(
+                              (item) => item.id !== template.id,
+                            ),
+                            activeTemplateId:
+                              prev.activeTemplateId === template.id ? '' : prev.activeTemplateId,
+                          }))
+                        }
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
                     </div>
                   </div>
                 ))}
-                <Button type="button" variant="outline" size="sm" onClick={() => setPaymentSettings((prev) => ({ ...prev, transferTemplates: [...prev.transferTemplates, { id: crypto.randomUUID(), name: '', content: '{orderNumber}' }] }))}>Thêm mẫu</Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setPaymentSettings((prev) => ({
+                      ...prev,
+                      transferTemplates: [
+                        ...prev.transferTemplates,
+                        { id: crypto.randomUUID(), name: '', content: '{orderNumber}' },
+                      ],
+                    }))
+                  }
+                >
+                  Thêm mẫu
+                </Button>
+              </div>
+
+              <div className="space-y-3 border-t border-neutral-200 pt-5">
+                <h3 className="text-sm font-semibold text-[#4A4238]">
+                  {locale === 'vi' ? 'Xem trước QR theo đơn mẫu' : 'Sample order QR preview'}
+                </h3>
+                <p className="text-xs text-neutral-500">
+                  {locale === 'vi'
+                    ? 'Đơn UOM-123456 · 150.000 ₫ · Nội dung: '
+                    : 'Order UOM-123456 · 150,000 ₫ · Memo: '}
+                  {previewContent}
+                </p>
+                {previewQrUrl ? (
+                  <img
+                    src={previewQrUrl}
+                    alt="VietQR preview"
+                    className="h-48 w-48 border border-neutral-200 bg-white object-contain"
+                  />
+                ) : (
+                  <p className="text-xs text-amber-700">
+                    {locale === 'vi'
+                      ? 'Nhập mã ngân hàng và số tài khoản để xem QR.'
+                      : 'Enter bank ID and account number to preview the QR.'}
+                  </p>
+                )}
+                {paymentSettings.qrCodeUrl && (
+                  <p className="text-xs text-neutral-500">
+                    {locale === 'vi'
+                      ? 'Ảnh QR đã tải lên trước đây chỉ được dùng dự phòng nếu chưa cấu hình đủ VietQR.'
+                      : 'Previously uploaded QR is used only until VietQR is fully configured.'}
+                  </p>
+                )}
               </div>
 
               <Button
                 type="submit"
                 disabled={isSavingPayment}
-                className="w-full sm:w-auto bg-[#4A4238] hover:bg-[#8C7E6A] text-white"
+                className="w-full bg-[#4A4238] text-white hover:bg-[#8C7E6A] sm:w-auto"
               >
                 {isSavingPayment
                   ? locale === 'vi'
                     ? 'Đang lưu...'
                     : 'Saving...'
                   : locale === 'vi'
-                  ? 'Lưu cấu hình thanh toán'
-                  : 'Save Payment Settings'}
+                    ? 'Lưu cấu hình thanh toán'
+                    : 'Save Payment Settings'}
               </Button>
             </form>
           </CardContent>

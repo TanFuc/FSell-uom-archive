@@ -782,6 +782,7 @@ class ApiClient {
     id: string
     qrCodeUrl: string | null
     bankName: string
+    bankId?: string | null
     accountNumber: string
     accountHolder: string
     transferInstruction: string
@@ -796,6 +797,7 @@ class ApiClient {
   async updatePaymentSettings(data: {
     qrCodeUrl?: string
     bankName?: string
+    bankId?: string
     accountNumber?: string
     accountHolder?: string
     transferInstruction?: string

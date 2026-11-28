@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   X,
   Copy,
@@ -15,6 +15,7 @@ import {
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { getImageUrl } from '@/lib/utils'
+import { getTransferContent, getVietQrUrl } from '@/lib/payment-qr'
 
 interface PaymentTransferModalProps {
   isOpen: boolean
@@ -25,6 +26,7 @@ interface PaymentTransferModalProps {
   paymentSettings?: {
     qrCodeUrl: string | null
     bankName: string
+    bankId?: string | null
     accountNumber: string
     accountHolder: string
     transferInstruction: string
@@ -52,6 +54,10 @@ export function PaymentTransferModal({
   const [uploading, setUploading] = useState(false)
   const [uploadSuccess, setUploadSuccess] = useState(false)
   const [qrAttempt, setQrAttempt] = useState(0)
+
+  useEffect(() => {
+    setQrAttempt(0)
+  }, [orderNumber, totalVND, paymentSettings?.bankId, paymentSettings?.accountNumber, paymentSettings?.activeTemplateId])
 
   if (!isOpen) return null
 
@@ -129,27 +135,29 @@ export function PaymentTransferModal({
     }
   }
 
-  // QR Code URL: Sử dụng ảnh QR admin tải lên, hoặc tạo ảnh VietQR tự động
+  // Each order gets its own QR with its exact amount and transfer memo.
   const bankName = paymentSettings?.bankName || 'MB Bank'
+  const bankId = paymentSettings?.bankId || (bankName === 'MB Bank' ? 'MB' : '')
   const accountNumber = paymentSettings?.accountNumber || ''
-  const accountHolder = paymentSettings?.accountHolder || 'ƯƠM ARCHIVE'
-  const activeTemplate = paymentSettings?.transferTemplates?.find((item) => item.id === paymentSettings.activeTemplateId)
-  const transferContent = (activeTemplate?.content || '{orderNumber}')
-    .replaceAll('{orderNumber}', orderNumber)
-    .replaceAll('{totalVND}', String(totalVND))
+  const accountHolder = paymentSettings?.accountHolder || ''
+  const transferContent = getTransferContent(
+    paymentSettings?.transferTemplates,
+    paymentSettings?.activeTemplateId,
+    orderNumber,
+    totalVND,
+  )
 
   const rawQrUrl = paymentSettings?.qrCodeUrl || ''
   const adminQrUrl = rawQrUrl ? getImageUrl(rawQrUrl) : null
-  const vietQrUrl = accountNumber
-    ? `https://api.vietqr.io/image/${encodeURIComponent(bankName)}-${encodeURIComponent(accountNumber)}-compact.jpg?amount=${totalVND}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(accountHolder)}`
-    : null
+  const vietQrUrl = getVietQrUrl(bankId, accountNumber, accountHolder, totalVND, transferContent)
 
   const qrImageUrl = (() => {
-    if (!rawQrUrl) return vietQrUrl
+    if (bankId && accountNumber) return qrAttempt === 0 ? vietQrUrl : null
+    if (!rawQrUrl) return null
     if (qrAttempt === 0) return adminQrUrl || rawQrUrl
     if (qrAttempt === 1) return rawQrUrl.startsWith('/') ? rawQrUrl : `/${rawQrUrl}`
     if (qrAttempt === 2 && rawQrUrl.startsWith('/uploads')) return `http://localhost:3006${rawQrUrl}`
-    return vietQrUrl
+    return null
   })()
 
   return (
@@ -230,7 +238,7 @@ export function PaymentTransferModal({
                     )}
                     <p className="text-[11px] text-stone-500 mt-2 font-thin flex items-center gap-1">
                       <QrCode className="w-3.5 h-3.5 text-[#8C7E6A]" />
-                      Quét mã để thanh toán nhanh
+                      {qrImageUrl ? 'Quét mã để thanh toán nhanh' : 'Chuyển khoản đúng số tiền và nội dung bên cạnh'}
                     </p>
                   </div>
 

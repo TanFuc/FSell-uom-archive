@@ -477,6 +477,7 @@ export class SettingsService {
           id: 'singleton',
           qrCodeUrl: null,
           bankName: 'MB Bank',
+          bankId: 'MB',
           accountNumber: '',
           accountHolder: '',
           transferInstruction:
@@ -490,6 +491,14 @@ export class SettingsService {
   }
 
   async updatePaymentSettings(dto: UpdatePaymentSettingsDto, userId?: string) {
+    const bankId = dto.bankId?.trim()
+    if (bankId !== undefined && bankId !== '' && !/^(?:\d{6}|[A-Za-z0-9]{2,20})$/.test(bankId)) {
+      throw new BadRequestException('Mã ngân hàng VietQR phải là mã BIN 6 số hoặc mã viết tắt không có khoảng trắng')
+    }
+    const accountNumber = dto.accountNumber?.trim()
+    if (accountNumber !== undefined && accountNumber !== '' && !/^[A-Za-z0-9]{1,19}$/.test(accountNumber)) {
+      throw new BadRequestException('Số tài khoản VietQR chỉ gồm chữ hoặc số, tối đa 19 ký tự')
+    }
     const templates = dto.transferTemplates?.map((template) => ({
       id: String(template.id || '').trim().slice(0, 80),
       name: String(template.name || '').trim().slice(0, 100),
@@ -497,6 +506,14 @@ export class SettingsService {
     }))
     if (templates && (templates.length > 20 || templates.some((item) => !item.id || !item.name || !item.content))) {
       throw new BadRequestException('Danh sách mẫu nội dung chuyển khoản không hợp lệ')
+    }
+    if (templates?.some((item) => {
+      const rendered = item.content
+        .replaceAll('{orderNumber}', 'UOM-123456')
+        .replaceAll('{totalVND}', '1234567890123')
+      return rendered.length > 50 || !/^[A-Za-z0-9 -]+$/.test(rendered)
+    })) {
+      throw new BadRequestException('Nội dung VietQR tối đa 50 ký tự, không dấu; chỉ dùng chữ, số, khoảng trắng, dấu gạch nối và biến {orderNumber}/{totalVND}')
     }
     if (dto.activeTemplateId && templates && !templates.some((item) => item.id === dto.activeTemplateId)) {
       throw new BadRequestException('Mẫu nội dung chuyển khoản đang chọn không tồn tại')
@@ -506,7 +523,8 @@ export class SettingsService {
       update: {
         ...(dto.qrCodeUrl !== undefined && { qrCodeUrl: dto.qrCodeUrl ? dto.qrCodeUrl : null }),
         ...(dto.bankName !== undefined && { bankName: dto.bankName }),
-        ...(dto.accountNumber !== undefined && { accountNumber: dto.accountNumber }),
+        ...(bankId !== undefined && { bankId }),
+        ...(accountNumber !== undefined && { accountNumber }),
         ...(dto.accountHolder !== undefined && { accountHolder: dto.accountHolder }),
         ...(dto.transferInstruction !== undefined && {
           transferInstruction: dto.transferInstruction,
@@ -520,7 +538,8 @@ export class SettingsService {
         id: 'singleton',
         qrCodeUrl: dto.qrCodeUrl || null,
         bankName: dto.bankName || '',
-        accountNumber: dto.accountNumber || '',
+        bankId: bankId || '',
+        accountNumber: accountNumber || '',
         accountHolder: dto.accountHolder || '',
         transferInstruction: dto.transferInstruction || '',
         transferTemplates: templates || [],
