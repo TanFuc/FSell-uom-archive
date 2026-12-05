@@ -95,7 +95,7 @@ class ApiClient {
               (Boolean(config.url?.startsWith('/orders')) && !config.url?.startsWith('/orders/admin')) ||
               Boolean(config.url?.startsWith('/customer'))
 
-            token = isCustomerRoute ? (rawCustomerToken || rawAdminToken) : (rawAdminToken || rawCustomerToken)
+            token = isCustomerRoute ? rawCustomerToken : (rawAdminToken || rawCustomerToken)
           }
           if (token) {
             config.headers.Authorization = `Bearer ${token}`
@@ -759,6 +759,14 @@ class ApiClient {
     fullName?: string
     phone?: string
     address?: string
+    shippingAddresses?: Array<{
+      id?: string
+      label?: string
+      recipientName: string
+      phone: string
+      address: string
+      isDefault?: boolean
+    }>
   }): Promise<any> {
     const res = await this.client.put('/customer/auth/profile', data)
     return res.data?.data !== undefined ? res.data.data : res.data

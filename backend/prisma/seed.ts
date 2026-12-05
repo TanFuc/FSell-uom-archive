@@ -399,8 +399,7 @@ async function main() {
     categoriesMap[saved.slug] = { id: saved.id }
   }
 
-  // Clear existing products to ensure clean SEO data
-  await prisma.product.deleteMany()
+  // Upsert products safely without breaking existing cart/order foreign keys
 
   const monochromeImages = {
     vases: [
@@ -714,6 +713,60 @@ async function main() {
       })
     }
   }
+
+  // Seed default PaymentSettings (VietQR) for end-to-end checkout testing
+  await prisma.paymentSettings.upsert({
+    where: { id: 'singleton' },
+    update: {},
+    create: {
+      id: 'singleton',
+      bankName: 'MB Bank',
+      bankId: 'MB',
+      accountNumber: '0987654321',
+      accountHolder: 'UOM ARCHIVE STUDIO',
+      transferInstruction:
+        'Vui lòng chuyển khoản đúng số tiền và ghi rõ mã đơn hàng trong nội dung chuyển khoản.',
+      transferTemplates: [
+        { id: 'order', name: 'Mã đơn hàng', content: 'UOM {orderNumber}' },
+      ],
+      activeTemplateId: 'order',
+      note: 'Đơn hàng sẽ được xác nhận sau khi nhận được biên lai chuyển khoản.',
+      updatedBy: admin.id,
+    },
+  })
+
+  // Seed sample Customer with multiple shipping addresses for Account & Checkout testing
+  const customerPasswordHash = await bcrypt.hash('123456', 10)
+  await prisma.customer.upsert({
+    where: { email: 'customer@uomarchive.com' },
+    update: {},
+    create: {
+      email: 'customer@uomarchive.com',
+      passwordHash: customerPasswordHash,
+      fullName: 'Khách Hàng Mẫu ƯƠM',
+      phone: '0901234567',
+      address: '42 Nguyễn Huệ, Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh',
+      shippingAddresses: [
+        {
+          id: 'home',
+          label: 'Nhà riêng',
+          recipientName: 'Khách Hàng Mẫu ƯƠM',
+          phone: '0901234567',
+          address: '42 Nguyễn Huệ, Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh',
+          isDefault: true,
+        },
+        {
+          id: 'office',
+          label: 'Văn phòng',
+          recipientName: 'Nguyễn Minh Anh',
+          phone: '0988765432',
+          address: '128 Lê Lợi, Phường Bến Thành, Quận 1, TP. Hồ Chí Minh',
+          isDefault: false,
+        },
+      ],
+      isActive: true,
+    },
+  })
 }
 
 main()

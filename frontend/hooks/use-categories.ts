@@ -15,7 +15,12 @@ export const categoryKeys = {
 
 export function useCategories(
   params?: QueryCategoriesDto,
-  options?: { enabled?: boolean; initialData?: any },
+  options?: {
+    enabled?: boolean
+    initialData?: any
+    staleTime?: number
+    refetchOnMount?: boolean
+  },
 ) {
   return useQuery({
     queryKey: categoryKeys.list(params || {}),
@@ -23,8 +28,8 @@ export function useCategories(
     enabled: options?.enabled ?? true,
     initialData: options?.initialData,
     initialDataUpdatedAt: options?.initialData ? 0 : undefined,
-    staleTime: 15 * 1000,
-    refetchOnMount: true,
+    staleTime: options?.staleTime ?? 15 * 1000,
+    refetchOnMount: options?.refetchOnMount ?? true,
   })
 }
 

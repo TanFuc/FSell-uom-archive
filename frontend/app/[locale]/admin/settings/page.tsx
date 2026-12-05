@@ -54,9 +54,10 @@ export default function SettingsPage() {
     accountHolder: '',
     transferInstruction:
       'Vui lòng ghi rõ nội dung chuyển khoản là [Mã đơn hàng] để hệ thống xử lý nhanh chóng.',
-    transferTemplates: [{ id: 'default', name: 'Mã đơn hàng', content: '{orderNumber}' }],
-    activeTemplateId: 'default',
+    transferTemplates: [] as { id: string; name: string; content: string }[],
+    activeTemplateId: '',
   })
+  const [savedPaymentSettings, setSavedPaymentSettings] = useState<typeof paymentSettings | null>(null)
   const [isSavingPayment, setIsSavingPayment] = useState(false)
   const [cacheVersion, setCacheVersion] = useState('v1.0')
 
@@ -92,7 +93,7 @@ export default function SettingsPage() {
         rateForm.reset({ rate: rate.rate })
 
         if (payment) {
-          setPaymentSettings({
+          const loaded = {
             qrCodeUrl: payment.qrCodeUrl || '',
             bankName: payment.bankName || 'MB Bank',
             bankId: payment.bankId || (payment.bankName === 'MB Bank' ? 'MB' : ''),
@@ -100,12 +101,11 @@ export default function SettingsPage() {
             accountHolder: payment.accountHolder || '',
             transferInstruction: payment.transferInstruction || '',
             transferTemplates:
-              Array.isArray(payment.transferTemplates) && payment.transferTemplates.length
-                ? payment.transferTemplates
-                : [{ id: 'default', name: 'Mã đơn hàng', content: '{orderNumber}' }],
-            activeTemplateId:
-              payment.activeTemplateId || (payment.transferTemplates?.[0]?.id ?? 'default'),
-          })
+              Array.isArray(payment.transferTemplates) ? payment.transferTemplates : [],
+            activeTemplateId: payment.activeTemplateId || '',
+          }
+          setPaymentSettings(loaded)
+          setSavedPaymentSettings(loaded)
         }
       } catch (error) {
         console.error('Failed to fetch settings:', error)
@@ -119,43 +119,29 @@ export default function SettingsPage() {
 
   const onSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (
-      !paymentSettings.bankId.trim() ||
-      !paymentSettings.accountNumber.trim() ||
-      !paymentSettings.accountHolder.trim()
-    ) {
-      toast({
-        title: 'Thiếu thông tin ngân hàng',
-        description: 'Nhập mã VietQR, số tài khoản và tên chủ tài khoản.',
-        variant: 'destructive',
-      })
-      return
-    }
-    if (
-      !paymentSettings.transferTemplates.some(
-        (item) => item.id === paymentSettings.activeTemplateId,
-      )
-    ) {
-      toast({
-        title: 'Chưa chọn mẫu nội dung',
-        description: 'Chọn mẫu nội dung chuyển khoản đang dùng.',
-        variant: 'destructive',
-      })
-      return
-    }
+    if (!savedPaymentSettings) return
     setIsSavingPayment(true)
     try {
-      await api.updatePaymentSettings(paymentSettings)
+      const changed = Object.fromEntries(
+        (Object.keys(paymentSettings) as (keyof typeof paymentSettings)[])
+          .filter((key) => JSON.stringify(paymentSettings[key]) !== JSON.stringify(savedPaymentSettings[key]))
+          .map((key) => [key, paymentSettings[key]]),
+      )
+      if (Object.keys(changed).length) {
+        await api.updatePaymentSettings(changed)
+        setSavedPaymentSettings(paymentSettings)
+      }
       toast({
         title: locale === 'vi' ? 'Thành công' : 'Success',
         description:
           locale === 'vi' ? 'Đã lưu cấu hình thanh toán chuyển khoản' : 'Payment settings saved',
       })
     } catch (error: any) {
+      const message = error?.response?.data?.message
       toast({
         title: locale === 'vi' ? 'Lỗi' : 'Error',
         description:
-          error?.response?.data?.message ||
+          (Array.isArray(message) ? message.join(' · ') : message) ||
           (locale === 'vi' ? 'Không thể lưu cấu hình thanh toán' : 'Failed to save payment settings'),
         variant: 'destructive',
       })
@@ -372,7 +358,6 @@ export default function SettingsPage() {
                     }
                     placeholder="Ví dụ: MB Bank, Vietcombank, Techcombank..."
                     className="text-xs"
-                    required
                   />
                 </div>
 
@@ -388,7 +373,6 @@ export default function SettingsPage() {
                     placeholder="MB, VCB hoặc mã BIN 6 số"
                     pattern="([0-9]{6}|[A-Za-z0-9]{2,20})"
                     className="font-mono text-xs"
-                    required
                   />
                   <p className="text-[11px] text-neutral-500">
                     {locale === 'vi'
@@ -413,7 +397,6 @@ export default function SettingsPage() {
                     }
                     placeholder="Ví dụ: 0987654321..."
                     className="font-mono text-xs font-medium"
-                    required
                   />
                 </div>
 
@@ -429,7 +412,6 @@ export default function SettingsPage() {
                     }
                     placeholder="Ví dụ: NGUYEN VAN A / UOM ARCHIVE..."
                     className="text-xs font-medium uppercase"
-                    required
                   />
                 </div>
 
@@ -463,6 +445,10 @@ export default function SettingsPage() {
                     đơn.
                   </p>
                 </div>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="radio" name="activeTemplate" checked={!paymentSettings.activeTemplateId} onChange={() => setPaymentSettings((prev) => ({ ...prev, activeTemplateId: '' }))} />
+                  {locale === 'vi' ? 'Mặc định: dùng mã đơn hàng' : 'Default: use the order number'}
+                </label>
                 {paymentSettings.transferTemplates.map((template, index) => (
                   <div
                     key={template.id}
@@ -582,7 +568,7 @@ export default function SettingsPage() {
 
               <Button
                 type="submit"
-                disabled={isSavingPayment}
+                disabled={isSavingPayment || !savedPaymentSettings}
                 className="w-full bg-[#4A4238] text-white hover:bg-[#8C7E6A] sm:w-auto"
               >
                 {isSavingPayment

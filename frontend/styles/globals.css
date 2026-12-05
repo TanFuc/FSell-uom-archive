@@ -2,6 +2,20 @@
 @tailwind components;
 @tailwind utilities;
 
+@media (hover: hover) and (pointer: fine) {
+  body {
+    cursor: url('/cursors/archive-arrow.svg') 4 3, auto;
+  }
+
+  :is(a[href], button, summary, label[for], select, [role='button'], .cursor-pointer):not(:disabled):not([aria-disabled='true']) {
+    cursor: url('/cursors/archive-pointer.svg') 12 12, pointer;
+  }
+
+  :is(input, textarea, [contenteditable='true']) {
+    cursor: text;
+  }
+}
+
 /* ==================== FONTS ====================*/
 /* Fonts are loaded via next/font in layout.tsx */
 

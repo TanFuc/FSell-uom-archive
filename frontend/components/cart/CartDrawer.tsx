@@ -2,12 +2,15 @@
 
 import React, { useEffect, useState } from 'react'
 import Link from 'next/link'
+import { useLocale } from 'next-intl'
 import {
   X,
   Trash2,
   Plus,
   Minus,
   ShoppingBag,
+  FileText,
+  ChevronRight,
   ArrowRight,
   CheckSquare,
   Square,
@@ -22,6 +25,7 @@ interface CartDrawerProps {
 }
 
 export function CartDrawer({ isOpen, onClose }: CartDrawerProps) {
+  const locale = useLocale()
   const { isAuthenticated, openAuthModal, setCartCount, cachedCart, setCachedCart } = useCustomerStore()
   const [cart, setCart] = useState<any>(cachedCart || null)
   const [loading, setLoading] = useState(false)
@@ -191,6 +195,21 @@ export function CartDrawer({ isOpen, onClose }: CartDrawerProps) {
               <X className="w-5 h-5" />
             </button>
           </div>
+
+          <Link
+            href={`/${locale}/my-orders`}
+            onClick={onClose}
+            className="group flex shrink-0 items-center gap-3 border-b border-stone-200 bg-[#FAF9F5]/80 px-6 py-2.5 text-[#4A4238] transition-colors hover:bg-[#F3EFE6] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#4A4238]"
+          >
+            <FileText className="h-4 w-4 shrink-0 text-[#8C7E6A]" aria-hidden="true" />
+            <span className="flex-1 text-xs font-medium uppercase tracking-[0.14em]">
+              {locale === 'vi' ? 'Đơn hàng của tôi' : 'My orders'}
+            </span>
+            <ChevronRight
+              className="h-4 w-4 shrink-0 text-[#8C7E6A] transition-transform group-hover:translate-x-0.5"
+              aria-hidden="true"
+            />
+          </Link>
 
           {/* Select all bar (chỉ hiển thị khi có sản phẩm) */}
           {items.length > 0 && (

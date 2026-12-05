@@ -500,10 +500,13 @@ export class SettingsService {
       throw new BadRequestException('Số tài khoản VietQR chỉ gồm chữ hoặc số, tối đa 19 ký tự')
     }
     const templates = dto.transferTemplates?.map((template) => ({
-      id: String(template.id || '').trim().slice(0, 80),
-      name: String(template.name || '').trim().slice(0, 100),
-      content: String(template.content || '').trim().slice(0, 300),
+      id: template.id.trim(),
+      name: template.name.trim(),
+      content: template.content.trim(),
     }))
+    if (templates && new Set(templates.map(({ id }) => id)).size !== templates.length) {
+      throw new BadRequestException('Transfer template IDs must be unique')
+    }
     if (templates && (templates.length > 20 || templates.some((item) => !item.id || !item.name || !item.content))) {
       throw new BadRequestException('Danh sách mẫu nội dung chuyển khoản không hợp lệ')
     }
@@ -515,8 +518,19 @@ export class SettingsService {
     })) {
       throw new BadRequestException('Nội dung VietQR tối đa 50 ký tự, không dấu; chỉ dùng chữ, số, khoảng trắng, dấu gạch nối và biến {orderNumber}/{totalVND}')
     }
-    if (dto.activeTemplateId && templates && !templates.some((item) => item.id === dto.activeTemplateId)) {
+    const current = templates !== undefined || dto.activeTemplateId
+      ? await this.prisma.paymentSettings.findUnique({ where: { id: 'singleton' } })
+      : null
+    const availableTemplates = templates ?? current?.transferTemplates
+    const hasTemplate = (id: string) =>
+      Array.isArray(availableTemplates) &&
+      availableTemplates.some((item) => item && typeof item === 'object' && 'id' in item && item.id === id)
+    let activeTemplateId = dto.activeTemplateId?.trim() || null
+    if (activeTemplateId && !hasTemplate(activeTemplateId)) {
       throw new BadRequestException('Mẫu nội dung chuyển khoản đang chọn không tồn tại')
+    }
+    if (dto.activeTemplateId === undefined && current?.activeTemplateId && hasTemplate(current.activeTemplateId)) {
+      activeTemplateId = current.activeTemplateId
     }
     const settings = await this.prisma.paymentSettings.upsert({
       where: { id: 'singleton' },
@@ -530,7 +544,7 @@ export class SettingsService {
           transferInstruction: dto.transferInstruction,
         }),
         ...(templates !== undefined && { transferTemplates: templates }),
-        ...(dto.activeTemplateId !== undefined && { activeTemplateId: dto.activeTemplateId || null }),
+        ...((dto.activeTemplateId !== undefined || templates !== undefined) && { activeTemplateId }),
         ...(dto.note !== undefined && { note: dto.note }),
         updatedBy: userId,
       },
@@ -543,7 +557,7 @@ export class SettingsService {
         accountHolder: dto.accountHolder || '',
         transferInstruction: dto.transferInstruction || '',
         transferTemplates: templates || [],
-        activeTemplateId: dto.activeTemplateId || null,
+        activeTemplateId,
         note: dto.note || '',
         updatedBy: userId,
       },

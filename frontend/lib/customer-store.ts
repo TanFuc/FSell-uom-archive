@@ -1,14 +1,51 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
+export interface CustomerShippingAddress {
+  id: string
+  label?: string
+  recipientName: string
+  phone: string
+  address: string
+  isDefault: boolean
+}
+
 export interface CustomerUser {
   id: string
   email: string | null
   fullName: string
   phone?: string | null
   address?: string | null
+  shippingAddresses?: CustomerShippingAddress[]
   avatarUrl?: string | null
   authProvider?: string | null
+}
+
+export function getCustomerShippingAddresses(customer: CustomerUser | null | undefined): CustomerShippingAddress[] {
+  if (!customer) return []
+  if (Array.isArray(customer.shippingAddresses) && customer.shippingAddresses.length > 0) {
+    const defaultIdx = customer.shippingAddresses.findIndex((item) => item.isDefault)
+    const activeIdx = defaultIdx >= 0 ? defaultIdx : 0
+    return customer.shippingAddresses.map((item, idx) => ({
+      ...item,
+      isDefault: idx === activeIdx,
+    }))
+  }
+  const phone = (customer.phone || '').trim()
+  const address = (customer.address || '').trim()
+  if (phone || address) {
+    return [
+      {
+        id: 'primary',
+        label: 'Mặc định',
+        recipientName: customer.fullName || '',
+        phone,
+        address,
+        isDefault: true,
+      },
+    ]
+  }
+  return []
 }
 
 interface CustomerAuthState {
@@ -23,6 +60,7 @@ interface CustomerAuthState {
   cachedCart: any | null
 
   setCustomerAuth: (data: { customer: CustomerUser; accessToken: string; refreshToken?: string }) => void
+  updateCustomer: (patch: Partial<CustomerUser>) => void
   logout: () => void
   openAuthModal: (message?: string, postAction?: () => void) => void
   closeAuthModal: () => void
@@ -59,6 +97,12 @@ export const useCustomerStore = create<CustomerAuthState>()(
           isAuthModalOpen: false,
         })
         get().fetchCartCount()
+      },
+
+      updateCustomer: (patch) => {
+        const current = get().customer
+        if (!current) return
+        set({ customer: { ...current, ...patch } })
       },
 
       logout: () => {

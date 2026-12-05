@@ -23,7 +23,13 @@ export const productKeys = {
 
 export function useProducts(
   params?: QueryProductsDto,
-  options?: { enabled?: boolean; initialData?: any; placeholderData?: any },
+  options?: {
+    enabled?: boolean
+    initialData?: any
+    placeholderData?: any
+    staleTime?: number
+    refetchOnMount?: boolean
+  },
 ) {
   return useQuery({
     queryKey: productKeys.list(params || {}),
@@ -37,8 +43,8 @@ export function useProducts(
     initialData: options?.initialData,
     initialDataUpdatedAt: options?.initialData ? 0 : undefined,
     placeholderData: options?.placeholderData ?? keepPreviousData,
-    staleTime: 15 * 1000, // 15 seconds
-    refetchOnMount: true,
+    staleTime: options?.staleTime ?? 15 * 1000, // 15 seconds
+    refetchOnMount: options?.refetchOnMount ?? true,
   })
 }
 

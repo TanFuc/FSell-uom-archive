@@ -196,9 +196,10 @@ model Customer {
   passwordHash String?
   fullName     String
   avatarUrl    String?       @db.Text
-  phone        String?
-  address      String?       @db.Text
-  isActive     Boolean       @default(true)
+  phone             String?
+  address           String?       @db.Text
+  shippingAddresses Json?
+  isActive          Boolean       @default(true)
   authProvider AuthProvider  @default(LOCAL)
 
   facebookId   String?       @unique

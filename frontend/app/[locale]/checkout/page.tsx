@@ -4,10 +4,27 @@ import React, { useState, useEffect, useMemo, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useLocale } from 'next-intl'
 import Link from 'next/link'
-import { ArrowLeft, ShoppingBag, ShieldCheck, CheckCircle2, QrCode } from 'lucide-react'
+import {
+  ArrowLeft,
+  ShoppingBag,
+  ShieldCheck,
+  CheckCircle2,
+  QrCode,
+  MapPin,
+  Phone,
+  Plus,
+  Star,
+  Trash2,
+  Check,
+  X,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import { useCustomerStore } from '@/lib/customer-store'
+import {
+  useCustomerStore,
+  getCustomerShippingAddresses,
+  type CustomerShippingAddress,
+} from '@/lib/customer-store'
 import { PaymentTransferModal } from '@/components/order/PaymentTransferModal'
 
 function CheckoutContent() {
@@ -15,6 +32,7 @@ function CheckoutContent() {
   const locale = useLocale()
   const searchParams = useSearchParams()
   const itemsParam = searchParams.get('items')
+  const { customer, isAuthenticated, accessToken, updateCustomer } = useCustomerStore()
 
   const [cart, setCart] = useState<any>(null)
   const [loadingCart, setLoadingCart] = useState(true)
@@ -23,6 +41,18 @@ function CheckoutContent() {
   const [createdOrder, setCreatedOrder] = useState<any>(null)
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false)
 
+  // Sổ địa chỉ giao hàng đã lưu của khách
+  const [savedAddresses, setSavedAddresses] = useState<CustomerShippingAddress[]>([])
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null)
+  const [isSavingAddress, setIsSavingAddress] = useState(false)
+  const [isAddingNewAddress, setIsAddingNewAddress] = useState(false)
+  const [newAddrLabel, setNewAddrLabel] = useState('')
+  const [newAddrRecipient, setNewAddrRecipient] = useState('')
+  const [newAddrPhone, setNewAddrPhone] = useState('')
+  const [newAddrText, setNewAddrText] = useState('')
+  const [newAddrDefault, setNewAddrDefault] = useState(true)
+  const [saveEnteredAddress, setSaveEnteredAddress] = useState(false)
+
   const [formData, setFormData] = useState({
     customerEmail: '',
     customerName: '',
@@ -30,6 +60,188 @@ function CheckoutContent() {
     shippingAddress: '',
     note: '',
   })
+
+  const applyAddressToForm = (addr: CustomerShippingAddress, emailFallback?: string | null) => {
+    setSelectedAddressId(addr.id)
+    setFormData((prev) => ({
+      ...prev,
+      customerEmail: prev.customerEmail || emailFallback || customer?.email || '',
+      customerName: addr.recipientName || prev.customerName || customer?.fullName || '',
+      phoneNumber: addr.phone || '',
+      shippingAddress: addr.address || '',
+    }))
+  }
+
+  // Tự động đồng bộ danh sách địa chỉ & điền thông tin giao hàng mặc định
+  useEffect(() => {
+    if (!isAuthenticated || !customer) return
+    const list = getCustomerShippingAddresses(customer)
+    setSavedAddresses(list)
+    setFormData((prev) => {
+      if (prev.customerName || prev.phoneNumber || prev.shippingAddress) {
+        return {
+          ...prev,
+          customerEmail: prev.customerEmail || customer.email || '',
+        }
+      }
+      const def = list.find((item) => item.isDefault) || list[0]
+      if (def) {
+        setSelectedAddressId(def.id)
+        return {
+          ...prev,
+          customerEmail: customer.email || '',
+          customerName: def.recipientName || customer.fullName || '',
+          phoneNumber: def.phone || '',
+          shippingAddress: def.address || '',
+        }
+      }
+      return {
+        ...prev,
+        customerEmail: customer.email || '',
+        customerName: customer.fullName || '',
+        phoneNumber: customer.phone || '',
+        shippingAddress: customer.address || '',
+      }
+    })
+  }, [isAuthenticated, customer])
+
+  // Tải hồ sơ mới nhất từ server để đảm bảo sổ địa chỉ luôn cập nhật
+  useEffect(() => {
+    if (!isAuthenticated || !accessToken) return
+    let cancelled = false
+    api
+      .customerGetMe()
+      .then((fresh) => {
+        if (cancelled || !fresh) return
+        updateCustomer(fresh)
+        const list = getCustomerShippingAddresses(fresh)
+        setSavedAddresses(list)
+        const def = list.find((item) => item.isDefault) || list[0]
+        setFormData((prev) => {
+          const isBlank = !prev.phoneNumber && !prev.shippingAddress
+          if (isBlank && def) {
+            setSelectedAddressId(def.id)
+            return {
+              ...prev,
+              customerEmail: prev.customerEmail || fresh.email || '',
+              customerName: def.recipientName || fresh.fullName || prev.customerName,
+              phoneNumber: def.phone || '',
+              shippingAddress: def.address || '',
+            }
+          }
+          return {
+            ...prev,
+            customerEmail: prev.customerEmail || fresh.email || '',
+            customerName: prev.customerName || fresh.fullName || '',
+          }
+        })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthenticated, accessToken, updateCustomer])
+
+  const persistAddressesToAccount = async (
+    nextList: CustomerShippingAddress[],
+    successMessage?: string,
+  ): Promise<CustomerShippingAddress[] | null> => {
+    if (!isAuthenticated || !customer) return null
+    setIsSavingAddress(true)
+    try {
+      const updated = await api.customerUpdateProfile({
+        fullName: customer.fullName || formData.customerName || undefined,
+        shippingAddresses: nextList,
+      })
+      const normalized = getCustomerShippingAddresses(updated)
+      updateCustomer({
+        ...updated,
+        shippingAddresses: normalized,
+      })
+      setSavedAddresses(normalized)
+      if (successMessage) toast.success(successMessage)
+      return normalized
+    } catch (err: any) {
+      const msg = !err?.response
+        ? 'Không thể kết nối đến máy chủ để lưu địa chỉ.'
+        : Array.isArray(err.response?.data?.message)
+        ? err.response.data.message.join(' · ')
+        : err.response?.data?.message || 'Không thể lưu sổ địa chỉ lúc này'
+      toast.error(msg)
+      return null
+    } finally {
+      setIsSavingAddress(false)
+    }
+  }
+
+  const handleAddNewAddressInline = async () => {
+    const cleanRecipient = newAddrRecipient.trim() || customer?.fullName || formData.customerName
+    const cleanPhone = newAddrPhone.trim()
+    const cleanAddress = newAddrText.trim()
+    if (!cleanRecipient) {
+      toast.error('Vui lòng nhập tên người nhận')
+      return
+    }
+    if (!cleanPhone) {
+      toast.error('Vui lòng nhập số điện thoại')
+      return
+    }
+    if (!cleanAddress) {
+      toast.error('Vui lòng nhập địa chỉ giao hàng chi tiết')
+      return
+    }
+
+    const newItem: CustomerShippingAddress = {
+      id: `addr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      label: newAddrLabel.trim(),
+      recipientName: cleanRecipient,
+      phone: cleanPhone,
+      address: cleanAddress,
+      isDefault: newAddrDefault || savedAddresses.length === 0,
+    }
+
+    let nextList = [...savedAddresses, newItem]
+    if (newItem.isDefault) {
+      nextList = nextList.map((item) => ({ ...item, isDefault: item.id === newItem.id }))
+    }
+
+    const saved = await persistAddressesToAccount(nextList, 'Đã lưu địa chỉ giao hàng mới!')
+    if (saved) {
+      const matched = saved.find((item) => item.id === newItem.id) || saved[saved.length - 1]
+      if (matched) applyAddressToForm(matched)
+      setIsAddingNewAddress(false)
+      setNewAddrLabel('')
+      setNewAddrRecipient('')
+      setNewAddrPhone('')
+      setNewAddrText('')
+    }
+  }
+
+  const handleSetDefaultAtCheckout = async (id: string) => {
+    const nextList = savedAddresses.map((item) => ({ ...item, isDefault: item.id === id }))
+    const saved = await persistAddressesToAccount(nextList, 'Đã đặt làm thông tin giao hàng hiện tại!')
+    if (saved) {
+      const target = saved.find((item) => item.id === id)
+      if (target) applyAddressToForm(target)
+    }
+  }
+
+  const handleDeleteAddressAtCheckout = async (id: string) => {
+    const remaining = savedAddresses.filter((item) => item.id !== id)
+    const nextList =
+      remaining.length > 0 && !remaining.some((item) => item.isDefault)
+        ? remaining.map((item, idx) => ({ ...item, isDefault: idx === 0 }))
+        : remaining
+    const saved = await persistAddressesToAccount(nextList, 'Đã xóa địa chỉ đã lưu')
+    if (saved && selectedAddressId === id) {
+      const nextDefault = saved.find((item) => item.isDefault) || saved[0]
+      if (nextDefault) {
+        applyAddressToForm(nextDefault)
+      } else {
+        setSelectedAddressId(null)
+      }
+    }
+  }
 
   // Danh sách ID sản phẩm được khách chọn từ giỏ hàng
   const selectedItemIds = useMemo(() => {
@@ -81,9 +293,13 @@ function CheckoutContent() {
   }, [itemsToCheckout])
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const { name, value } = e.target
+    if (name === 'customerName' || name === 'phoneNumber' || name === 'shippingAddress') {
+      setSelectedAddressId(null)
+    }
     setFormData((prev) => ({
       ...prev,
-      [e.target.name]: e.target.value,
+      [name]: value,
     }))
   }
 
@@ -115,6 +331,26 @@ function CheckoutContent() {
         shippingAddress: formData.shippingAddress,
         note: formData.note,
       })
+
+      // Nếu khách muốn lưu thông tin giao hàng vừa nhập vào sổ địa chỉ cho lần sau
+      if (isAuthenticated && customer && saveEnteredAddress && !selectedAddressId) {
+        const duplicate = savedAddresses.some(
+          (item) =>
+            item.phone.trim() === formData.phoneNumber.trim() &&
+            item.address.trim().toLowerCase() === formData.shippingAddress.trim().toLowerCase(),
+        )
+        if (!duplicate) {
+          const newEntry: CustomerShippingAddress = {
+            id: `addr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            label: savedAddresses.length === 0 ? 'Mặc định' : '',
+            recipientName: formData.customerName.trim(),
+            phone: formData.phoneNumber.trim(),
+            address: formData.shippingAddress.trim(),
+            isDefault: savedAddresses.length === 0,
+          }
+          persistAddressesToAccount([...savedAddresses, newEntry]).catch(() => {})
+        }
+      }
 
       toast.success('Đặt hàng thành công! Vui lòng chuyển khoản thanh toán.')
       useCustomerStore.getState().fetchCartCount()
@@ -200,9 +436,204 @@ function CheckoutContent() {
           {/* Cột Trái: Thông tin giao nhận */}
           <div className="lg:col-span-7 space-y-6">
             <div className="bg-white border border-stone-200 p-5 sm:p-6 shadow-[0_4px_20px_rgba(74,66,56,0.04)] space-y-4">
-              <h2 className="font-serif text-sm uppercase tracking-[0.2em] font-light text-[#4A4238] pb-3 border-b border-stone-200">
-                1. Thông tin giao nhận
-              </h2>
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-stone-200">
+                <h2 className="font-serif text-sm uppercase tracking-[0.2em] font-light text-[#4A4238]">
+                  1. Thông tin giao nhận
+                </h2>
+                {isAuthenticated && !isAddingNewAddress && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewAddrRecipient(customer?.fullName || formData.customerName || '')
+                      setNewAddrPhone('')
+                      setNewAddrText('')
+                      setNewAddrLabel('')
+                      setNewAddrDefault(savedAddresses.length === 0)
+                      setIsAddingNewAddress(true)
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 border border-stone-300 text-[#4A4238] hover:border-[#4A4238] hover:bg-[#FAF9F5] transition-colors text-[11px] uppercase tracking-wider font-medium"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Thêm địa chỉ mới</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Sổ địa chỉ đã lưu của tài khoản */}
+              {isAuthenticated && (savedAddresses.length > 0 || isAddingNewAddress) && (
+                <div className="space-y-3 pb-2 border-b border-stone-100">
+                  {savedAddresses.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-[11px] uppercase tracking-wider text-[#8C7E6A] font-medium">
+                        Chọn nhanh từ sổ địa chỉ ({savedAddresses.length})
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {savedAddresses.map((addr) => {
+                          const isSelected = selectedAddressId === addr.id
+                          return (
+                            <div
+                              key={addr.id}
+                              onClick={() => applyAddressToForm(addr)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  applyAddressToForm(addr)
+                                }
+                              }}
+                              className={`cursor-pointer border p-3 text-left transition-all ${
+                                isSelected
+                                  ? 'border-[#4A4238] bg-[#FAF8F5] ring-1 ring-[#4A4238]/20'
+                                  : 'border-stone-200 bg-white hover:border-[#8C7E6A]/60'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-semibold text-[#4A4238] truncate">
+                                      {addr.recipientName}
+                                    </span>
+                                    {addr.label && (
+                                      <span className="bg-stone-100 border border-stone-200 px-1.5 py-0.5 text-[10px] text-stone-600">
+                                        {addr.label}
+                                      </span>
+                                    )}
+                                    {addr.isDefault && (
+                                      <span className="inline-flex items-center gap-0.5 bg-[#4A4238] px-1.5 py-0.5 text-[9px] font-medium text-white uppercase tracking-wider">
+                                        <Star className="w-2.5 h-2.5 fill-current" />
+                                        Mặc định
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-stone-700 flex items-center gap-1.5">
+                                    <Phone className="w-3 h-3 text-[#8C7E6A] shrink-0" />
+                                    <span>{addr.phone}</span>
+                                  </p>
+                                  <p className="text-[11px] text-stone-500 font-light line-clamp-2 flex items-start gap-1.5">
+                                    <MapPin className="w-3 h-3 text-[#8C7E6A] shrink-0 mt-0.5" />
+                                    <span>{addr.address}</span>
+                                  </p>
+                                </div>
+                                {isSelected && (
+                                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#4A4238] text-white">
+                                    <Check className="w-3 h-3" />
+                                  </span>
+                                )}
+                              </div>
+
+                              <div
+                                className="mt-2 pt-2 border-t border-stone-100 flex items-center justify-between gap-2"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {!addr.isDefault ? (
+                                  <button
+                                    type="button"
+                                    disabled={isSavingAddress}
+                                    onClick={() => handleSetDefaultAtCheckout(addr.id)}
+                                    className="text-[10px] font-medium text-[#8C7E6A] hover:text-[#4A4238]"
+                                  >
+                                    Đặt mặc định
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] text-stone-400">Đang dùng mặc định</span>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isSavingAddress}
+                                  onClick={() => handleDeleteAddressAtCheckout(addr.id)}
+                                  className="text-stone-400 hover:text-red-600 p-0.5"
+                                  title="Xóa địa chỉ"
+                                  aria-label="Xóa địa chỉ"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Form thêm nhanh địa chỉ mới ngay tại trang đặt hàng */}
+                  {isAddingNewAddress && (
+                    <div className="border border-[#8C7E6A]/50 bg-[#FAF9F5] p-3.5 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#4A4238]">
+                          Thêm địa chỉ giao hàng mới
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingNewAddress(false)}
+                          className="text-stone-400 hover:text-[#4A4238]"
+                          aria-label="Đóng"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          value={newAddrLabel}
+                          onChange={(e) => setNewAddrLabel(e.target.value)}
+                          placeholder="Nhãn gợi nhớ (Nhà riêng, Công ty...)"
+                          className="w-full px-3 py-2 bg-white border border-stone-200 focus:border-[#4A4238] focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={newAddrRecipient}
+                          onChange={(e) => setNewAddrRecipient(e.target.value)}
+                          placeholder="Họ và tên người nhận *"
+                          className="w-full px-3 py-2 bg-white border border-stone-200 focus:border-[#4A4238] focus:outline-none"
+                        />
+                      </div>
+                      <input
+                        type="tel"
+                        value={newAddrPhone}
+                        onChange={(e) => setNewAddrPhone(e.target.value)}
+                        placeholder="Số điện thoại nhận hàng *"
+                        className="w-full px-3 py-2 bg-white border border-stone-200 focus:border-[#4A4238] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={newAddrText}
+                        onChange={(e) => setNewAddrText(e.target.value)}
+                        placeholder="Địa chỉ nhận hàng chi tiết *"
+                        className="w-full px-3 py-2 bg-white border border-stone-200 focus:border-[#4A4238] focus:outline-none"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <label className="flex items-center gap-2 text-[11px] text-[#4A4238] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={newAddrDefault}
+                            onChange={(e) => setNewAddrDefault(e.target.checked)}
+                            className="accent-[#4A4238]"
+                          />
+                          <span>Đặt làm thông tin giao hàng hiện tại (mặc định)</span>
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setIsAddingNewAddress(false)}
+                            className="px-3 py-1.5 text-stone-500 hover:text-[#4A4238]"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingAddress}
+                            onClick={handleAddNewAddressInline}
+                            className="px-3.5 py-1.5 bg-[#4A4238] text-white hover:bg-[#8C7E6A] disabled:bg-stone-300 text-[11px] uppercase tracking-wider font-medium"
+                          >
+                            {isSavingAddress ? 'Đang lưu...' : 'Lưu & Chọn'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-4 text-xs">
                 <div>
@@ -265,6 +696,17 @@ function CheckoutContent() {
                     placeholder="Số nhà, tên đường, phường/xã, quận/huyện, tỉnh/thành phố"
                     className="w-full px-3.5 py-2.5 bg-white border border-stone-200 font-thin focus:border-[#8C7E6A] focus:outline-none transition-colors"
                   />
+                  {isAuthenticated && !selectedAddressId && (
+                    <label className="mt-2 flex items-center gap-2 text-[11px] text-[#4A4238] cursor-pointer select-none font-normal">
+                      <input
+                        type="checkbox"
+                        checked={saveEnteredAddress}
+                        onChange={(e) => setSaveEnteredAddress(e.target.checked)}
+                        className="accent-[#4A4238]"
+                      />
+                      <span>Lưu số điện thoại &amp; địa chỉ này vào sổ địa chỉ cho các đơn hàng sau</span>
+                    </label>
+                  )}
                 </div>
 
                 <div>

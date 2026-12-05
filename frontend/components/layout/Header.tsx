@@ -1,7 +1,7 @@
 'use client'
 
 import { motion, AnimatePresence } from 'framer-motion'
-import { Search, X, Menu, Instagram, Facebook, ShoppingBag, User as UserIcon } from 'lucide-react'
+import { Search, X, Menu, Instagram, Facebook, ShoppingBag, FileText, User as UserIcon } from 'lucide-react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { useCustomerStore } from '@/lib/customer-store'
@@ -140,6 +140,7 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
   const router = useRouter()
   const t = useTranslations('Navigation')
   const [showSearch, setShowSearch] = useState(false)
+  const [warmSearch, setWarmSearch] = useState(false)
   const [showMobileMenu, setShowMobileMenu] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [isCartOpen, setIsCartOpen] = useState(false)
@@ -152,8 +153,23 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
       fetchCartCount()
     }
   }, [isAuthenticated, fetchCartCount])
+
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => setWarmSearch(true), { timeout: 250 })
+      return () => win.cancelIdleCallback?.(id)
+    }
+    const timer = window.setTimeout(() => setWarmSearch(true), 120)
+    return () => window.clearTimeout(timer)
+  }, [])
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [cachedSearchProducts, setCachedSearchProducts] = useState<Product[]>([])
+  const [cachedSearchCategories, setCachedSearchCategories] = useState<any[]>([])
   const [isScrolled, setIsScrolled] = useState(false)
   const [activeSearchIndex, setActiveSearchIndex] = useState(-1)
   const [recentSearches, setRecentSearches] = useState<string[]>([])
@@ -162,7 +178,7 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
   const bodyOverflowRef = useRef('')
   const bodyScrollCompensationRef = useRef('')
   const { data: branding } = useBranding()
-  const { data: exchangeRate } = useExchangeRate({ enabled: showSearch })
+  const { data: exchangeRate } = useExchangeRate({ enabled: showSearch || warmSearch })
   const { data: socialLinks } = useSocialLinks()
   const { data: siteContent } = useSiteContent({
     initialData: initialSiteContent,
@@ -246,9 +262,29 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchQuery)
-    }, 250)
+    }, 120)
     return () => clearTimeout(timer)
   }, [searchQuery])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      const rawProducts = window.sessionStorage.getItem('uom_search_products_v1')
+      if (rawProducts) {
+        const parsed = JSON.parse(rawProducts) as { ts?: number; data?: Product[] }
+        if (Array.isArray(parsed.data) && parsed.ts && Date.now() - parsed.ts < 5 * 60 * 1000) {
+          setCachedSearchProducts(parsed.data)
+        }
+      }
+      const rawCategories = window.sessionStorage.getItem('uom_search_categories_v1')
+      if (rawCategories) {
+        const parsed = JSON.parse(rawCategories) as { ts?: number; data?: any[] }
+        if (Array.isArray(parsed.data) && parsed.ts && Date.now() - parsed.ts < 5 * 60 * 1000) {
+          setCachedSearchCategories(parsed.data)
+        }
+      }
+    } catch {}
+  }, [])
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -276,7 +312,25 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
     setRecentSearches([])
   }, [RECENT_SEARCHES_KEY])
 
-  const { data: categories } = useCategories({ includeInactive: false }, { enabled: showSearch })
+  const { data: fetchedCategories } = useCategories(
+    { includeInactive: false },
+    {
+      enabled: showSearch || warmSearch,
+      staleTime: 5 * 60 * 1000,
+      refetchOnMount: false,
+    },
+  )
+  const categories = fetchedCategories ?? (cachedSearchCategories.length > 0 ? cachedSearchCategories : undefined)
+
+  useEffect(() => {
+    if (!fetchedCategories || typeof window === 'undefined') return
+    try {
+      window.sessionStorage.setItem(
+        'uom_search_categories_v1',
+        JSON.stringify({ ts: Date.now(), data: fetchedCategories }),
+      )
+    } catch {}
+  }, [fetchedCategories])
 
   useLayoutEffect(() => {
     if (!showSearch && !showMobileMenu) {
@@ -324,60 +378,60 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
     },
     {
       enabled: showSearch && debouncedQuery.trim().length >= 2,
-    },
-  )
-
-  const { data: featuredSuggestions, isLoading: isFeaturedLoading } = useProducts(
-    {
-      page: 1,
-      limit: 4,
-      isActive: true,
-      isFeatured: true,
-      sortBy: 'updatedAt',
-      sortOrder: 'desc',
-    },
-    {
-      enabled: showSearch,
+      staleTime: 60 * 1000,
+      refetchOnMount: false,
     },
   )
 
   const { data: latestSuggestions, isLoading: isLatestLoading } = useProducts(
     {
       page: 1,
-      limit: 12,
+      limit: 48,
       isActive: true,
       sortBy: 'updatedAt',
       sortOrder: 'desc',
     },
     {
-      enabled: showSearch,
+      enabled: showSearch || warmSearch,
+      staleTime: 5 * 60 * 1000,
+      refetchOnMount: false,
     },
   )
 
-  const featuredList = featuredSuggestions?.data ?? []
-  const latestList = latestSuggestions?.data ?? []
-  const normalizedDebouncedQuery = useMemo(
-    () => normalizeSearchText(debouncedQuery),
-    [debouncedQuery],
+  useEffect(() => {
+    if (!latestSuggestions?.data || typeof window === 'undefined') return
+    try {
+      window.sessionStorage.setItem(
+        'uom_search_products_v1',
+        JSON.stringify({ ts: Date.now(), data: latestSuggestions.data }),
+      )
+    } catch {}
+  }, [latestSuggestions?.data])
+
+  const latestList = latestSuggestions?.data ?? cachedSearchProducts
+  const featuredList = useMemo(
+    () => latestList.filter((item: Product) => item.isFeatured),
+    [latestList],
   )
+  const normalizedLiveQuery = useMemo(() => normalizeSearchText(searchQuery), [searchQuery])
 
   const searchCandidatePool = useMemo(() => {
-    const merged = [...(suggestedProducts?.data ?? []), ...featuredList, ...latestList]
+    const merged = [...(suggestedProducts?.data ?? []), ...latestList]
 
     return merged.filter(
       (item, index) => merged.findIndex((candidate) => candidate.id === item.id) === index,
     )
-  }, [featuredList, latestList, suggestedProducts?.data])
+  }, [latestList, suggestedProducts?.data])
 
-  const hasQuery = normalizedDebouncedQuery.length >= 2
-  const isQueryEmpty = normalizedDebouncedQuery.length === 0
+  const hasQuery = normalizedLiveQuery.length >= 2
+  const isQueryEmpty = normalizedLiveQuery.length === 0
 
   const foundSuggestions = useMemo(() => {
     if (!hasQuery) {
       return []
     }
 
-    const tokens = normalizedDebouncedQuery.split(' ').filter(Boolean)
+    const tokens = normalizedLiveQuery.split(' ').filter(Boolean)
     if (tokens.length === 0) {
       return []
     }
@@ -400,25 +454,29 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
         return tokens.every((token) => searchableContent.includes(token))
       })
       .slice(0, 8)
-  }, [hasQuery, normalizedDebouncedQuery, searchCandidatePool])
+  }, [hasQuery, normalizedLiveQuery, searchCandidatePool])
 
-  const defaultSuggestions = [
-    ...featuredList,
-    ...latestList.filter(
-      (item: Product) => !featuredList.some((featured: Product) => featured.id === item.id),
-    ),
-  ].slice(0, 4)
+  const defaultSuggestions = useMemo(
+    () =>
+      [
+        ...featuredList,
+        ...latestList.filter(
+          (item: Product) => !featuredList.some((featured: Product) => featured.id === item.id),
+        ),
+      ].slice(0, 4),
+    [featuredList, latestList],
+  )
   const suggestedSuggestions = hasQuery
     ? defaultSuggestions.filter(
         (item: Product) => !foundSuggestions.some((found: Product) => found.id === item.id),
       )
     : defaultSuggestions
   const keyboardSuggestions = hasQuery ? foundSuggestions : suggestedSuggestions
-  const isSearchLoading = hasQuery && isSearching
+  const isSearchLoading = hasQuery && foundSuggestions.length === 0 && isSearching
   const resultBatchKey = useMemo(() => {
     const ids = keyboardSuggestions.map((product) => product.id).join('-')
-    return `${normalizedDebouncedQuery}|${ids}`
-  }, [keyboardSuggestions, normalizedDebouncedQuery])
+    return `${normalizedLiveQuery}|${ids}`
+  }, [keyboardSuggestions, normalizedLiveQuery])
 
   const trendingSearches = useMemo(
     () =>
@@ -543,20 +601,6 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
       },
     },
   }
-  const listStagger = {
-    hidden: { opacity: 0 },
-    show: {
-      opacity: 1,
-      transition: { duration: 0.08 },
-    },
-  }
-  const itemRise = {
-    hidden: { opacity: 0 },
-    show: {
-      opacity: 1,
-      transition: { duration: 0.18, ease: cubicBezier },
-    },
-  }
 
   const isHeaderOpaque = (showMobileMenu || isScrolled) && !showSearch
   const isBorderVisible = (isScrolled || showMobileMenu) && !showSearch
@@ -674,6 +718,8 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
                 }}
                 className="p-1 outline-none transition-opacity hover:opacity-60"
                 aria-label={showSearch ? t('closeSearch') : t('openSearch')}
+                onPointerEnter={() => setWarmSearch(true)}
+                onFocus={() => setWarmSearch(true)}
                 title={showSearch ? t('close') : t('search')}
               >
                 {showSearch ? (
@@ -705,6 +751,28 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
                   )}
                 </div>
               </button>
+
+              {/* Customer Orders Link */}
+              {isAuthenticated && (
+                <Link
+                  href={`/${locale}/my-orders`}
+                  aria-label={locale === 'vi' ? 'Đơn hàng của tôi' : 'My orders'}
+                  title={locale === 'vi' ? 'Đơn hàng của tôi' : 'My orders'}
+                  className="group/orders relative inline-flex shrink-0 items-center justify-center p-1 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                >
+                  <FileText
+                    className="h-5 w-5 shrink-0 transition-opacity group-hover/orders:opacity-60 lg:h-6 lg:w-6"
+                    aria-hidden="true"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none invisible absolute left-1/2 top-full z-50 mt-2 -translate-x-1/2 whitespace-nowrap rounded-sm bg-[#4A4238] px-2.5 py-1 text-[11px] font-light tracking-wide text-white/95 opacity-0 shadow-md transition-opacity group-hover/orders:visible group-hover/orders:opacity-100 group-focus-visible/orders:visible group-focus-visible/orders:opacity-100 motion-reduce:transition-none"
+                  >
+                    <span className="absolute left-1/2 top-0 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-[#4A4238]" />
+                    {locale === 'vi' ? 'Đơn hàng của tôi' : 'My orders'}
+                  </span>
+                </Link>
+              )}
 
               {/* Customer Account Button */}
               {isAuthenticated ? (
@@ -759,18 +827,18 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
           <AnimatePresence>
             {showSearch && (
               <motion.div
-                initial={{ opacity: 0 }}
+                initial={false}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
+                transition={{ duration: 0.14 }}
                 className="fixed inset-0 z-[90]"
               >
                 <div className="absolute inset-0 bg-black/80" onClick={closeSearchPanel} />
                 <motion.div
-                  initial={{ opacity: 0, y: -20, scale: 0.98 }}
+                  initial={false}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -10, scale: 0.98 }}
-                  transition={{ duration: 0.3, ease: 'easeOut' }}
+                  exit={{ opacity: 0, y: -8, scale: 0.99 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
                   className="absolute inset-x-0 bottom-0 top-16 overflow-y-auto px-3 pb-4 md:top-24 md:px-6 md:pb-6"
                   onClick={closeSearchPanel}
                 >
@@ -912,69 +980,42 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
                                 </span>
                               </div>
 
-                              <AnimatePresence mode="wait" initial={false}>
-                                {isSearchLoading ? (
-                                  <motion.div
-                                    key={`skeleton-${debouncedQuery}`}
-                                    initial={{ opacity: 0 }}
-                                    animate={{ opacity: 1 }}
-                                    exit={{ opacity: 0 }}
-                                    transition={{ duration: 0.12 }}
-                                    className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-4 md:gap-4"
-                                  >
-                                    {Array.from({ length: 4 }).map((_, idx) => (
-                                      <SearchSkeletonItem key={`sk-${idx}`} />
-                                    ))}
-                                  </motion.div>
-                                ) : foundSuggestions.length > 0 ? (
-                                  <motion.div
-                                    key={`results-${resultBatchKey}`}
-                                    variants={listStagger}
-                                    initial="hidden"
-                                    animate="show"
-                                    exit={{ opacity: 0 }}
-                                    className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-4 md:gap-4"
-                                  >
-                                    {foundSuggestions.map((product, index) => (
-                                      <motion.div
-                                        key={`${product.id}-${resultBatchKey}`}
-                                        variants={itemRise}
-                                        initial={{ opacity: 0 }}
-                                        animate={{ opacity: 1 }}
-                                        exit={{ opacity: 0 }}
-                                        transition={{ duration: 0.12 }}
-                                        ref={(node) => {
-                                          activeCardRefs.current[index] = node
+                              {isSearchLoading ? (
+                                <div className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-4 md:gap-4">
+                                  {Array.from({ length: 4 }).map((_, idx) => (
+                                    <SearchSkeletonItem key={`sk-${idx}`} />
+                                  ))}
+                                </div>
+                              ) : foundSuggestions.length > 0 ? (
+                                <div className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-4 md:gap-4">
+                                  {foundSuggestions.map((product, index) => (
+                                    <div
+                                      key={product.id}
+                                      ref={(node) => {
+                                        activeCardRefs.current[index] = node
+                                      }}
+                                    >
+                                      <SearchResultItem
+                                        product={product}
+                                        locale={locale}
+                                        exchangeRate={exchangeRate?.rate}
+                                        onClick={() => {
+                                          addRecentSearch(searchQuery || debouncedQuery)
+                                          closeSearchPanel()
                                         }}
-                                      >
-                                        <SearchResultItem
-                                          product={product}
-                                          locale={locale}
-                                          exchangeRate={exchangeRate?.rate}
-                                          onClick={() => {
-                                            addRecentSearch(searchQuery || debouncedQuery)
-                                            closeSearchPanel()
-                                          }}
-                                          query={debouncedQuery}
-                                          isActive={activeSearchIndex === index}
-                                        />
-                                      </motion.div>
-                                    ))}
-                                  </motion.div>
-                                ) : (
-                                  <motion.p
-                                    key={`empty-${debouncedQuery}`}
-                                    initial={{ opacity: 0 }}
-                                    animate={{ opacity: 1 }}
-                                    exit={{ opacity: 0 }}
-                                    className="mb-8 rounded-lg border border-dashed border-foreground/15 bg-white/70 px-4 py-4 text-xs font-thin uppercase tracking-[0.16em] text-foreground/45"
-                                  >
-                                    {locale === 'vi'
-                                      ? 'Không tìm thấy kết quả phù hợp.'
-                                      : 'No matching results found.'}
-                                  </motion.p>
-                                )}
-                              </AnimatePresence>
+                                        query={searchQuery}
+                                        isActive={activeSearchIndex === index}
+                                      />
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="mb-8 rounded-lg border border-dashed border-foreground/15 bg-white/70 px-4 py-4 text-xs font-thin uppercase tracking-[0.16em] text-foreground/45">
+                                  {locale === 'vi'
+                                    ? 'Không tìm thấy kết quả phù hợp.'
+                                    : 'No matching results found.'}
+                                </p>
+                              )}
                             </>
                           )}
 
@@ -989,54 +1030,32 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
                             )}
                           </div>
 
-                          {suggestedSuggestions.length > 0 ||
-                          isLatestLoading ||
-                          isFeaturedLoading ? (
-                            <AnimatePresence mode="wait">
-                              {isLatestLoading || isFeaturedLoading ? (
-                                <motion.div
-                                  key="suggested-skeleton"
-                                  initial={{ opacity: 0 }}
-                                  animate={{ opacity: 1 }}
-                                  exit={{ opacity: 0 }}
-                                  className="grid grid-cols-2 gap-3 sm:grid-cols-4 md:gap-4"
-                                >
-                                  {Array.from({ length: 4 }).map((_, idx) => (
-                                    <SearchSkeletonItem key={`suggested-sk-${idx}`} />
-                                  ))}
-                                </motion.div>
-                              ) : (
-                                <motion.div
-                                  key={`suggested-${resultBatchKey}`}
-                                  variants={listStagger}
-                                  initial="hidden"
-                                  animate="show"
-                                  className="grid grid-cols-2 gap-3 sm:grid-cols-4 md:gap-4"
-                                >
-                                  {suggestedSuggestions.map((product) => (
-                                    <motion.div
-                                      key={`suggested-${product.id}-${resultBatchKey}`}
-                                      variants={itemRise}
-                                      initial={{ opacity: 0 }}
-                                      animate={{ opacity: 1 }}
-                                      transition={{ duration: 0.12 }}
-                                    >
-                                      <SearchResultItem
-                                        product={product}
-                                        locale={locale}
-                                        exchangeRate={exchangeRate?.rate}
-                                        onClick={() => {
-                                          addRecentSearch(searchQuery || debouncedQuery)
-                                          closeSearchPanel()
-                                        }}
-                                        query={debouncedQuery}
-                                        isActive={false}
-                                      />
-                                    </motion.div>
-                                  ))}
-                                </motion.div>
-                              )}
-                            </AnimatePresence>
+                          {suggestedSuggestions.length > 0 || isLatestLoading ? (
+                            suggestedSuggestions.length === 0 ? (
+                              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 md:gap-4">
+                                {Array.from({ length: 4 }).map((_, idx) => (
+                                  <SearchSkeletonItem key={`suggested-sk-${idx}`} />
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 md:gap-4">
+                                {suggestedSuggestions.map((product) => (
+                                  <div key={`suggested-${product.id}`}>
+                                    <SearchResultItem
+                                      product={product}
+                                      locale={locale}
+                                      exchangeRate={exchangeRate?.rate}
+                                      onClick={() => {
+                                        addRecentSearch(searchQuery || debouncedQuery)
+                                        closeSearchPanel()
+                                      }}
+                                      query={searchQuery}
+                                      isActive={false}
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            )
                           ) : (
                             <p className="rounded-lg border border-dashed border-foreground/15 bg-white/70 px-4 py-4 text-xs font-thin uppercase tracking-[0.16em] text-foreground/45">
                               {locale === 'vi' ? 'Chưa có gợi ý phù hợp.' : 'No suggestions yet.'}
@@ -1047,15 +1066,10 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
                           <h4 className="mb-5 text-[9px] font-light uppercase tracking-[0.34em] text-foreground/35">
                             CATEGORIES
                           </h4>
-                          <motion.nav
-                            variants={listStagger}
-                            initial="hidden"
-                            animate="show"
-                            className="flex flex-wrap gap-2 md:flex-col md:gap-2.5"
-                          >
+                          <nav className="flex flex-wrap gap-2 md:flex-col md:gap-2.5">
                             {categories?.map(
                               (cat: { id: string; nameVi: string; nameEn: string }) => (
-                                <motion.div key={cat.id} variants={itemRise}>
+                                <div key={cat.id}>
                                   <Link
                                     href={`/${locale}/shop?categoryId=${cat.id}`}
                                     onClick={closeSearchPanel}
@@ -1063,10 +1077,10 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
                                   >
                                     {locale === 'vi' ? cat.nameVi : cat.nameEn}
                                   </Link>
-                                </motion.div>
+                                </div>
                               ),
                             )}
-                          </motion.nav>
+                          </nav>
                         </div>
                       </div>
                     </div>
@@ -1097,9 +1111,12 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
                   animate={{ x: 0 }}
                   exit={{ x: '-100%' }}
                   transition={{ duration: 0.38, ease: cubicBezier }}
-                  className="absolute bottom-0 left-0 top-0 flex w-[85vw] max-w-[380px] flex-col bg-white pt-16 shadow-2xl will-change-transform lg:pt-20"
+                  className={cn(
+                    'absolute bottom-0 left-0 top-0 flex w-[85vw] max-w-[380px] flex-col bg-white shadow-2xl will-change-transform',
+                    isScrolled ? 'pt-16 lg:pt-20' : 'pt-20 lg:pt-28',
+                  )}
                 >
-                  <div className="flex flex-1 flex-col justify-between px-8 py-12 lg:px-12">
+                  <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto overscroll-contain px-5 pb-8 pt-6 sm:px-8 lg:px-10">
                     <nav aria-label={locale === 'vi' ? 'Điều hướng chính' : 'Primary navigation'}>
                       <motion.ul
                         variants={menuListStagger}
@@ -1123,7 +1140,7 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
                         ))}
                       </motion.ul>
                     </nav>
-                    <div className="space-y-6">
+                    <div className="mt-auto space-y-6">
                       <div className="border-t border-foreground/10 pt-6">
                         {isAuthenticated ? (
                           <div className="flex flex-col gap-2">
@@ -1138,13 +1155,6 @@ export function Header({ initialSiteContent }: HeaderProps = {}) {
                               <UserIcon className="h-4 w-4" />
                               <span>{customer?.fullName || (locale === 'vi' ? 'Thông tin & Đổi mật khẩu' : 'Profile & Password')}</span>
                             </button>
-                            <Link
-                              href={`/${locale}/my-orders`}
-                              onClick={closeMobileMenu}
-                              className="text-xs font-light text-stone-500 hover:text-stone-800 transition-colors pl-6"
-                            >
-                              {locale === 'vi' ? 'Xem đơn hàng của tôi →' : 'View my orders →'}
-                            </Link>
                             <button
                               onClick={() => {
                                 customerLogout()

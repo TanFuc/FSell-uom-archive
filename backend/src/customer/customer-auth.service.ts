@@ -48,13 +48,30 @@ export class CustomerAuthService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 10)
+    const initialPhone = dto.phone?.trim() || null
+    const initialAddress = dto.address?.trim() || null
+    const initialShippingAddresses =
+      initialPhone || initialAddress
+        ? [
+            {
+              id: 'primary',
+              label: 'Mặc định',
+              recipientName: dto.fullName.trim(),
+              phone: initialPhone || '',
+              address: initialAddress || '',
+              isDefault: true,
+            },
+          ]
+        : []
+
     const customer = await this.prisma.customer.create({
       data: {
         email: dto.email.toLowerCase().trim(),
         passwordHash,
         fullName: dto.fullName.trim(),
-        phone: dto.phone?.trim() || null,
-        address: dto.address?.trim() || null,
+        phone: initialPhone,
+        address: initialAddress,
+        shippingAddresses: initialShippingAddresses,
         authProvider: AuthProvider.LOCAL,
       },
       select: {
@@ -63,13 +80,17 @@ export class CustomerAuthService {
         fullName: true,
         phone: true,
         address: true,
+        shippingAddresses: true,
         avatarUrl: true,
         authProvider: true,
         createdAt: true,
       },
     })
 
-    return this.generateTokensAndSession(customer)
+    return this.generateTokensAndSession({
+      ...customer,
+      shippingAddresses: this.normalizeShippingAddresses(customer),
+    })
   }
 
   async login(dto: CustomerLoginDto) {
@@ -101,6 +122,7 @@ export class CustomerAuthService {
       fullName: customer.fullName,
       phone: customer.phone,
       address: customer.address,
+      shippingAddresses: this.normalizeShippingAddresses(customer),
       avatarUrl: customer.avatarUrl,
       authProvider: customer.authProvider,
     })
@@ -115,6 +137,7 @@ export class CustomerAuthService {
         fullName: true,
         phone: true,
         address: true,
+        shippingAddresses: true,
         avatarUrl: true,
         authProvider: true,
         createdAt: true,
@@ -125,7 +148,10 @@ export class CustomerAuthService {
       throw new NotFoundException('Không tìm thấy thông tin khách hàng')
     }
 
-    return customer
+    return {
+      ...customer,
+      shippingAddresses: this.normalizeShippingAddresses(customer),
+    }
   }
 
   async logout(customerId: string) {
@@ -134,9 +160,75 @@ export class CustomerAuthService {
     return { success: true, message: 'Đăng xuất thành công' }
   }
 
+  private normalizeShippingAddresses(customer: {
+    fullName?: string | null
+    phone?: string | null
+    address?: string | null
+    shippingAddresses?: unknown
+  }) {
+    const raw = customer.shippingAddresses
+    if (Array.isArray(raw)) {
+      const cleaned = raw
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, index) => ({
+          id:
+            typeof item.id === 'string' && item.id.trim()
+              ? item.id.trim().slice(0, 80)
+              : `addr_${index + 1}`,
+          label:
+            typeof item.label === 'string' && item.label.trim()
+              ? item.label.trim().slice(0, 60)
+              : '',
+          recipientName:
+            typeof item.recipientName === 'string' && item.recipientName.trim()
+              ? item.recipientName.trim().slice(0, 120)
+              : (customer.fullName || '').trim(),
+          phone: typeof item.phone === 'string' ? item.phone.trim().slice(0, 30) : '',
+          address: typeof item.address === 'string' ? item.address.trim().slice(0, 500) : '',
+          isDefault: Boolean(item.isDefault),
+        }))
+        .filter((item) => item.phone || item.address)
+
+      if (cleaned.length > 0) {
+        const defaultIdx = cleaned.findIndex((item) => item.isDefault)
+        const activeIdx = defaultIdx >= 0 ? defaultIdx : 0
+        return cleaned.map((item, idx) => ({ ...item, isDefault: idx === activeIdx }))
+      }
+      return []
+    }
+
+    const legacyPhone = (customer.phone || '').trim()
+    const legacyAddress = (customer.address || '').trim()
+    if (legacyPhone || legacyAddress) {
+      return [
+        {
+          id: 'primary',
+          label: 'Mặc định',
+          recipientName: (customer.fullName || '').trim(),
+          phone: legacyPhone,
+          address: legacyAddress,
+          isDefault: true,
+        },
+      ]
+    }
+    return []
+  }
+
   async updateProfile(
     customerId: string,
-    dto: { fullName?: string; phone?: string; address?: string },
+    dto: {
+      fullName?: string
+      phone?: string
+      address?: string
+      shippingAddresses?: Array<{
+        id?: string
+        label?: string
+        recipientName: string
+        phone: string
+        address: string
+        isDefault?: boolean
+      }>
+    },
   ) {
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, deletedAt: null },
@@ -146,12 +238,109 @@ export class CustomerAuthService {
       throw new NotFoundException('Không tìm thấy thông tin khách hàng')
     }
 
+    const nextFullName =
+      dto.fullName !== undefined && dto.fullName.trim()
+        ? dto.fullName.trim()
+        : customer.fullName
+
+    let nextShippingAddresses:
+      | Array<{
+          id: string
+          label: string
+          recipientName: string
+          phone: string
+          address: string
+          isDefault: boolean
+        }>
+      | undefined
+    let nextPhone: string | null | undefined =
+      dto.phone !== undefined ? dto.phone.trim() || null : undefined
+    let nextAddress: string | null | undefined =
+      dto.address !== undefined ? dto.address.trim() || null : undefined
+
+    if (dto.shippingAddresses !== undefined) {
+      const seenIds = new Set<string>()
+      const sanitized = dto.shippingAddresses.slice(0, 20).map((item, index) => {
+        const baseId = (item.id || '').trim().slice(0, 80) || `addr_${Date.now()}_${index + 1}`
+        let uniqueId = baseId
+        let suffix = 1
+        while (seenIds.has(uniqueId)) {
+          uniqueId = `${baseId}_${suffix++}`
+        }
+        seenIds.add(uniqueId)
+
+        const phone = (item.phone || '').trim().slice(0, 30)
+        const address = (item.address || '').trim().slice(0, 500)
+        const recipientName = ((item.recipientName || '').trim() || nextFullName).slice(0, 120)
+        const label = (item.label || '').trim().slice(0, 60)
+
+        if (!phone || !address) {
+          throw new BadRequestException('Mỗi địa chỉ giao hàng cần có đầy đủ số điện thoại và địa chỉ')
+        }
+
+        return {
+          id: uniqueId,
+          label,
+          recipientName,
+          phone,
+          address,
+          isDefault: Boolean(item.isDefault),
+        }
+      })
+
+      if (sanitized.length > 0) {
+        const defaultIdx = sanitized.findIndex((item) => item.isDefault)
+        const activeIdx = defaultIdx >= 0 ? defaultIdx : 0
+        nextShippingAddresses = sanitized.map((item, idx) => ({
+          ...item,
+          isDefault: idx === activeIdx,
+        }))
+        const active = nextShippingAddresses[activeIdx]
+        nextPhone = active.phone || null
+        nextAddress = active.address || null
+      } else {
+        nextShippingAddresses = []
+        nextPhone = null
+        nextAddress = null
+      }
+    } else if (dto.phone !== undefined || dto.address !== undefined) {
+      const currentList = this.normalizeShippingAddresses(customer)
+      const resolvedPhone = nextPhone ?? customer.phone ?? ''
+      const resolvedAddress = nextAddress ?? customer.address ?? ''
+      if (resolvedPhone || resolvedAddress) {
+        if (currentList.length === 0) {
+          nextShippingAddresses = [
+            {
+              id: 'primary',
+              label: 'Mặc định',
+              recipientName: nextFullName,
+              phone: resolvedPhone,
+              address: resolvedAddress,
+              isDefault: true,
+            },
+          ]
+        } else {
+          nextShippingAddresses = currentList.map((item) =>
+            item.isDefault
+              ? {
+                  ...item,
+                  recipientName: item.recipientName || nextFullName,
+                  phone: resolvedPhone,
+                  address: resolvedAddress,
+                }
+              : item,
+          )
+        }
+      }
+    }
+
     const updated = await this.prisma.customer.update({
       where: { id: customerId },
       data: {
-        ...(dto.fullName !== undefined && { fullName: dto.fullName.trim() }),
-        ...(dto.phone !== undefined && { phone: dto.phone.trim() || null }),
-        ...(dto.address !== undefined && { address: dto.address.trim() || null }),
+        ...(dto.fullName !== undefined && dto.fullName.trim() && { fullName: nextFullName }),
+        ...(nextPhone !== undefined && { phone: nextPhone }),
+        ...(nextAddress !== undefined && { address: nextAddress }),
+        ...(nextShippingAddresses !== undefined && { shippingAddresses: nextShippingAddresses }),
       },
       select: {
         id: true,
@@ -159,13 +348,17 @@ export class CustomerAuthService {
         fullName: true,
         phone: true,
         address: true,
+        shippingAddresses: true,
         avatarUrl: true,
         authProvider: true,
         createdAt: true,
       },
     })
 
-    return updated
+    return {
+      ...updated,
+      shippingAddresses: this.normalizeShippingAddresses(updated),
+    }
   }
 
   async changePassword(
@@ -544,6 +737,7 @@ export class CustomerAuthService {
     fullName: string
     phone?: string | null
     address?: string | null
+    shippingAddresses?: unknown
     avatarUrl?: string | null
     authProvider?: AuthProvider
   }) {
@@ -590,6 +784,7 @@ export class CustomerAuthService {
         fullName: customer.fullName,
         phone: customer.phone,
         address: customer.address,
+        shippingAddresses: this.normalizeShippingAddresses(customer),
         avatarUrl: customer.avatarUrl,
         authProvider: customer.authProvider,
       },
