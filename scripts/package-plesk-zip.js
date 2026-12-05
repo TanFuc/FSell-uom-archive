@@ -87,6 +87,10 @@ function stageBackend(buildBackend, backend) {
   }
   run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], backend)
 
+  // @prisma/client's optional peer can keep the Prisma CLI in a production install.
+  for (const name of ['prisma', '@prisma/engines', '@prisma/fetch-engine']) {
+    rmSync(path.join(backend, 'node_modules', name), { recursive: true, force: true })
+  }
   const client = path.join(backend, 'node_modules', '.prisma', 'client')
   copy(path.join(buildBackend, 'node_modules', '.prisma', 'client'), client)
   for (const file of readdirSync(client)) {
@@ -149,6 +153,8 @@ function zip(archiver, entries, target) {
           return false
         if (/@img\/sharp-(?:libvips-)?linuxmusl-/.test(entry.name)) return false
         if (entry.name === 'node_modules/.package-lock.json') return false
+        if (entry.name.startsWith('node_modules/') && /\.(?:d\.[cm]?ts|map)$/.test(entry.name))
+          return false
         return entry
       })
     }
