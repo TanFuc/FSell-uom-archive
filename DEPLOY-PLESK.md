@@ -4,7 +4,7 @@ The two applications must be registered as two separate Plesk Node.js apps. Pass
 
 ## Build and upload ZIPs
 
-Run `npm run package:plesk` from the repository root on Linux x64 with glibc, OpenSSL 3 and Node.js 24. On Windows, run the command in WSL with Linux Node.js 24. The script builds from the current working tree in an isolated directory and installs dependencies from the lockfiles. It uses the production frontend URLs from `deploy-plesk.js`.
+Run `npm run package:plesk` from the repository root on Linux x64 with glibc, OpenSSL 3 and Node.js 24. On Windows, run the command in WSL with Linux Node.js 24. The script builds from the current working tree in an isolated directory and installs dependencies from the lockfiles. It uses the production frontend URLs from `deploy-plesk.js` and ships Prisma's `debian-openssl-3.0.x` engine for the matching Plesk host.
 
 | ZIP in `release/` | Contents |
 | --- | --- |
@@ -14,13 +14,13 @@ Run `npm run package:plesk` from the repository root on Linux x64 with glibc, Op
 
 Extract each app into its own Application Root and point its Document Root at `public`. Use the Passenger startup files in the table below. The standalone frontend serves static files from its bundled runtime. Set the runtime variables in Plesk and preserve the backend `uploads` directory across releases. The ZIPs include the runtime dependencies and exclude `.env` files, so no NPM Install is needed in the dashboard.
 
-Before switching the backend to the new release, run pending migrations from the extracted backend directory with its production `DATABASE_URL` configured. This command uses the Prisma CLI version recorded in the artifact's lockfile:
+Before switching the backend to the new release, prepare the MySQL or MariaDB schema from the extracted backend directory with `DATABASE_URL` configured. The migration history starts with PostgreSQL SQL, so use the active MySQL schema for a new MySQL or MariaDB database. The command uses the locked Prisma CLI version and preserves the generated client in the ZIP.
 
 ```sh
-npm exec --yes --package="prisma@$(node -p 'require("./package-lock.json").packages["node_modules/prisma"].version')" -- prisma migrate deploy
+npm exec --yes --package="prisma@$(node -p 'require("./package-lock.json").packages["node_modules/prisma"].version')" -- prisma db push --skip-generate
 ```
 
-After configuring both apps and applying migrations, restart the apps in Plesk.
+For an existing production database, review the schema change against the deployed schema before applying it. After preparing the schema and configuring both apps, restart them in Plesk.
 
 ## Build and restart
 
