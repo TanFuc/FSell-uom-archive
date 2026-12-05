@@ -1,165 +1,220 @@
-'use strict'
+﻿'use strict'
 
-const { createWriteStream, existsSync, mkdirSync, rmSync } = require('node:fs')
+const { spawnSync } = require('node:child_process')
+const {
+  copyFileSync,
+  cpSync,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} = require('node:fs')
+const { createRequire } = require('node:module')
+const { tmpdir } = require('node:os')
 const path = require('node:path')
-const archiver = require('../backend/node_modules/archiver')
 
-const rootDir = path.resolve(__dirname, '..')
-const releaseDir = path.join(rootDir, 'release')
-const backendDir = path.join(rootDir, 'backend')
-const frontendDir = path.join(rootDir, 'frontend')
+const workspace = path.resolve(__dirname, '..')
+const releaseDir = path.join(workspace, 'release')
+const engine = 'libquery_engine-debian-openssl-3.0.x.so.node'
 
-mkdirSync(releaseDir, { recursive: true })
+function run(command, args, cwd, capture = false) {
+  const result = spawnSync(command, args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 10 * 1024 * 1024,
+    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0)
+    throw new Error(`${command} ${args.join(' ')} failed (${result.status ?? result.signal})`)
+  return result.stdout
+}
 
-function createZipArchive(sourceMappings, outputZipPath) {
-  return new Promise((resolve, reject) => {
-    rmSync(outputZipPath, { force: true })
-    const output = createWriteStream(outputZipPath)
-    const archive = archiver('zip', { zlib: { level: 9 } })
+function copy(source, destination) {
+  mkdirSync(path.dirname(destination), { recursive: true })
+  cpSync(source, destination, { recursive: true })
+}
 
-    output.on('close', () => {
-      console.log(`✓ Created: ${outputZipPath} (${(archive.pointer() / 1024 / 1024).toFixed(2)} MB)`)
-      resolve()
-    })
-
-    output.on('error', reject)
-    archive.on('error', reject)
-    archive.pipe(output)
-
-    for (const mapping of sourceMappings) {
-      if (mapping.type === 'file' && existsSync(mapping.source)) {
-        archive.file(mapping.source, { name: mapping.target })
-      } else if (mapping.type === 'directory' && existsSync(mapping.source)) {
-        if (mapping.filter) {
-          archive.directory(mapping.source, mapping.target, mapping.filter)
-        } else {
-          archive.directory(mapping.source, mapping.target)
-        }
-      } else if (mapping.type === 'string') {
-        archive.append(mapping.content, { name: mapping.target })
-      }
+function copyBuildInputs(build) {
+  const files = run(
+    'git',
+    [
+      'ls-files',
+      '-z',
+      '--cached',
+      '--others',
+      '--exclude-standard',
+      '--',
+      'backend',
+      'frontend',
+      'deploy-plesk.js',
+    ],
+    workspace,
+    true,
+  )
+  for (const file of new Set(files.split('\0').filter(Boolean))) {
+    if (path.basename(file).startsWith('.env')) continue
+    const source = path.join(workspace, file)
+    if (existsSync(source)) {
+      const destination = path.join(build, file)
+      mkdirSync(path.dirname(destination), { recursive: true })
+      copyFileSync(source, destination)
     }
+  }
+}
 
+function stagePassengerApp(source, destination, app) {
+  copy(path.join(source, `passenger-${app}.js`), path.join(destination, `passenger-${app}.js`))
+  copy(path.join(source, 'public', '.htaccess'), path.join(destination, 'public', '.htaccess'))
+  mkdirSync(path.join(destination, 'tmp'))
+  writeFileSync(path.join(destination, 'tmp', 'restart.txt'), `${new Date().toISOString()}\n`)
+  writeFileSync(path.join(destination, '.node-version'), '24\n')
+}
+
+function stageBackend(buildBackend, backend) {
+  for (const file of [
+    'package.json',
+    'package-lock.json',
+    'prisma/schema.prisma',
+    'prisma/migrations',
+  ]) {
+    copy(path.join(buildBackend, file), path.join(backend, file))
+  }
+  run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], backend)
+
+  const client = path.join(backend, 'node_modules', '.prisma', 'client')
+  copy(path.join(buildBackend, 'node_modules', '.prisma', 'client'), client)
+  for (const file of readdirSync(client)) {
+    if (/^(libquery_engine-|query-engine-|query_engine-)/.test(file) && file !== engine) {
+      rmSync(path.join(client, file))
+    }
+  }
+  require(path.join(client, engine))
+  const load = createRequire(path.join(backend, 'package.json'))
+  load('@prisma/client')
+  load('sharp')
+
+  const dist = path.join(buildBackend, 'dist')
+  const nested = existsSync(path.join(dist, 'src', 'main.js'))
+  const runtime = nested ? path.join(dist, 'src') : dist
+  if (!existsSync(path.join(runtime, 'main.js'))) throw new Error('Missing NestJS entry point')
+  cpSync(runtime, path.join(backend, 'dist', ...(nested ? ['src'] : [])), {
+    recursive: true,
+    filter: (file) => !/\.(?:map|d\.ts|tsbuildinfo)$/.test(file),
+  })
+  stagePassengerApp(buildBackend, backend, 'backend')
+}
+
+function stageFrontend(buildFrontend, frontend) {
+  const source = path.join(buildFrontend, '.next', 'standalone')
+  const destination = path.join(frontend, '.next', 'standalone')
+  for (const file of ['server.js', '.next/BUILD_ID', '.next/static', 'node_modules/@next/env']) {
+    if (!existsSync(path.join(source, file))) throw new Error(`Missing standalone output: ${file}`)
+  }
+  cpSync(source, destination, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter(file) {
+      const relative = path.relative(source, file)
+      return (
+        relative !== path.join('public', '_next') &&
+        relative !== path.join('public', '.htaccess') &&
+        !relative.split(path.sep).some((segment) => segment.startsWith('.env')) &&
+        !relative.endsWith('.nft.json')
+      )
+    },
+  })
+  createRequire(path.join(destination, 'server.js'))('sharp')
+  stagePassengerApp(buildFrontend, frontend, 'frontend')
+}
+
+function zip(archiver, entries, target) {
+  return new Promise((resolve, reject) => {
+    const archive = archiver('zip', { zlib: { level: 6 } })
+    const output = createWriteStream(target)
+    output.once('close', resolve)
+    output.once('error', reject)
+    archive.once('error', reject)
+    archive.once('warning', reject)
+    archive.pipe(output)
+    for (const [source, prefix] of entries) {
+      archive.directory(source, prefix, (entry) => {
+        const segments = entry.name.split('/')
+        if (segments.some((segment) => segment === '.bin' || segment.startsWith('.env')))
+          return false
+        if (/@img\/sharp-(?:libvips-)?linuxmusl-/.test(entry.name)) return false
+        if (entry.name === 'node_modules/.package-lock.json') return false
+        return entry
+      })
+    }
     archive.finalize().catch(reject)
   })
 }
 
 async function main() {
-  console.log('Packaging Plesk Production Archives...')
-  console.log('✓ Backend includes pre-packaged node_modules with Linux sharp binaries.')
-  console.log('✓ Frontend uses Next.js standalone runtime (.next/standalone/node_modules).')
-
-  // Validation checks for Plesk environment readiness
-  const prismaClientDir = path.join(backendDir, 'node_modules', '.prisma', 'client')
-  const backendImgDir = path.join(backendDir, 'node_modules', '@img')
-  const frontendStandaloneImgDir = path.join(frontendDir, '.next', 'standalone', 'node_modules', '@img')
-
-  const hasLinuxPrismaEngine = existsSync(path.join(prismaClientDir, 'libquery_engine-debian-openssl-3.0.x.so.node'))
-  const hasBackendLinuxSharp = existsSync(path.join(backendImgDir, 'sharp-linux-x64'))
-  const hasFrontendLinuxSharp = existsSync(path.join(frontendStandaloneImgDir, 'sharp-linux-x64'))
-
-  console.log(`  - Linux Prisma Engine: ${hasLinuxPrismaEngine ? '✓ Verified' : '⚠ Missing'}`)
-  console.log(`  - Backend Linux Sharp: ${hasBackendLinuxSharp ? '✓ Verified' : '⚠ Missing'}`)
-  console.log(`  - Frontend Linux Sharp: ${hasFrontendLinuxSharp ? '✓ Verified' : '⚠ Missing'}`)
-
-  if (!hasLinuxPrismaEngine) {
-    console.warn('WARNING: Debian OpenSSL 3.0.x Prisma engine is missing in backend!')
+  const { glibcVersionRuntime } = process.report.getReport().header
+  if (
+    process.platform !== 'linux' ||
+    process.arch !== 'x64' ||
+    !glibcVersionRuntime ||
+    !process.versions.openssl.startsWith('3.') ||
+    !process.version.startsWith('v24.')
+  ) {
+    throw new Error(
+      'Run the Plesk build on Linux x64 (glibc, OpenSSL 3) with Node.js 24. On Windows, use WSL.',
+    )
   }
 
-  // 1. Backend files to include
-  const backendMappings = [
-    { type: 'directory', source: path.join(backendDir, 'dist'), target: 'dist' },
-    { type: 'directory', source: path.join(backendDir, 'prisma'), target: 'prisma' },
-    { type: 'directory', source: path.join(backendDir, 'scripts'), target: 'scripts' },
-    {
-      type: 'directory',
-      source: path.join(backendDir, 'node_modules'),
-      target: 'node_modules',
-      filter: (entry) => {
-        const p = (entry.name || '').replace(/\\/g, '/')
-        if (p === '.cache' || p.startsWith('.cache/') || p.includes('/.cache/')) {
-          return false
-        }
-        return entry
-      },
-    },
-    { type: 'directory', source: path.join(backendDir, 'public'), target: 'public' },
-    { type: 'file', source: path.join(backendDir, 'package.json'), target: 'package.json' },
-    { type: 'file', source: path.join(backendDir, 'package-lock.json'), target: 'package-lock.json' },
-    { type: 'file', source: path.join(backendDir, '.htaccess'), target: '.htaccess' },
-    { type: 'file', source: path.join(backendDir, 'litespeed-entry.js'), target: 'litespeed-entry.js' },
-    { type: 'file', source: path.join(backendDir, 'passenger-backend.js'), target: 'passenger-backend.js' },
-    { type: 'file', source: path.join(backendDir, '.env.example'), target: '.env.example' },
-    { type: 'string', content: '20\n', target: '.node-version' },
-    { type: 'string', content: `${new Date().toISOString()}\n`, target: 'tmp/restart.txt' },
-  ]
+  const work = mkdtempSync(path.join(tmpdir(), 'uom-plesk-'))
+  let output
+  try {
+    const build = path.join(work, 'build')
+    const buildBackend = path.join(build, 'backend')
+    const buildFrontend = path.join(build, 'frontend')
+    copyBuildInputs(build)
+    for (const app of [buildBackend, buildFrontend]) {
+      run('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'], app)
+    }
+    run(process.execPath, ['node_modules/prisma/build/index.js', 'generate'], buildBackend)
+    run(process.execPath, ['deploy-plesk.js'], build)
 
-  // 2. Frontend files to include
-  const frontendMappings = [
-    {
-      type: 'directory',
-      source: path.join(frontendDir, '.next'),
-      target: '.next',
-      filter: (entry) => {
-        const p = (entry.name || '').replace(/\\/g, '/')
-        if (
-          p === 'cache' ||
-          p.startsWith('cache/') ||
-          p === '.cache' ||
-          p.startsWith('.cache/') ||
-          p.includes('/.cache/')
-        ) {
-          return false
-        }
-        return entry
-      },
-    },
-    { type: 'directory', source: path.join(frontendDir, 'public'), target: 'public' },
-    { type: 'directory', source: path.join(frontendDir, 'messages'), target: 'messages' },
-    { type: 'directory', source: path.join(frontendDir, 'scripts'), target: 'scripts' },
-    { type: 'file', source: path.join(frontendDir, 'package.json'), target: 'package.json' },
-    { type: 'file', source: path.join(frontendDir, 'package-lock.json'), target: 'package-lock.json' },
-    { type: 'file', source: path.join(frontendDir, 'next.config.js'), target: 'next.config.js' },
-    { type: 'file', source: path.join(frontendDir, '.htaccess'), target: '.htaccess' },
-    { type: 'file', source: path.join(frontendDir, 'litespeed-entry.js'), target: 'litespeed-entry.js' },
-    { type: 'file', source: path.join(frontendDir, 'passenger-frontend.js'), target: 'passenger-frontend.js' },
-    { type: 'file', source: path.join(frontendDir, '.env.example'), target: '.env.example' },
-    { type: 'file', source: path.join(frontendDir, '.env.production'), target: '.env.production' },
-    { type: 'string', content: '20\n', target: '.node-version' },
-    { type: 'string', content: `${new Date().toISOString()}\n`, target: 'tmp/restart.txt' },
-  ]
+    const backend = path.join(work, 'api.uomarchive.com')
+    const frontend = path.join(work, 'uomarchive.com')
+    stageBackend(buildBackend, backend)
+    stageFrontend(buildFrontend, frontend)
 
-  const backendZip = path.join(releaseDir, 'api.uomarchive.com.zip')
-  const frontendZip = path.join(releaseDir, 'uomarchive.com.zip')
-
-  console.log('\n[1/3] Packaging Backend (api.uomarchive.com.zip)...')
-  await createZipArchive(backendMappings, backendZip)
-
-  console.log('\n[2/3] Packaging Frontend (uomarchive.com.zip)...')
-  await createZipArchive(frontendMappings, frontendZip)
-
-  // 3. All-in-one ZIP (with directories matching Plesk document roots)
-  console.log('\n[3/3] Packaging All-in-one (uomarchive-plesk-all.zip)...')
-  const allInOneMappings = [
-    ...backendMappings.map((m) => ({
-      ...m,
-      target: path.posix.join('api.uomarchive.com', m.target),
-    })),
-    ...frontendMappings.map((m) => ({
-      ...m,
-      target: path.posix.join('uomarchive.com', m.target),
-    })),
-  ]
-  const allZip = path.join(releaseDir, 'uomarchive-plesk-all.zip')
-  await createZipArchive(allInOneMappings, allZip)
-
-  console.log('\n========================================')
-  console.log('ALL PACKAGES CREATED SUCCESSFULLY IN:')
-  console.log(releaseDir)
-  console.log('========================================\n')
+    const archiver = createRequire(path.join(buildBackend, 'package.json'))('archiver')
+    const packages = [
+      ['api.uomarchive.com.zip', [[backend, false]]],
+      ['uomarchive.com.zip', [[frontend, false]]],
+      [
+        'uomarchive-plesk-all.zip',
+        [
+          [backend, path.basename(backend)],
+          [frontend, path.basename(frontend)],
+        ],
+      ],
+    ]
+    mkdirSync(releaseDir, { recursive: true })
+    output = mkdtempSync(path.join(releaseDir, '.build-'))
+    for (const [name, entries] of packages) await zip(archiver, entries, path.join(output, name))
+    for (const [name] of packages) {
+      const artifact = path.join(releaseDir, name)
+      renameSync(path.join(output, name), artifact)
+      console.log(`Created ${artifact}`)
+    }
+  } finally {
+    if (output) rmSync(output, { recursive: true, force: true })
+    rmSync(work, { recursive: true, force: true })
+  }
 }
 
-main().catch((err) => {
-  console.error('Packaging failed:', err)
-  process.exit(1)
+main().catch((error) => {
+  console.error('Plesk packaging failed:', error)
+  process.exitCode = 1
 })
