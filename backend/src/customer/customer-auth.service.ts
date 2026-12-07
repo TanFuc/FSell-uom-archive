@@ -13,6 +13,11 @@ import axios from 'axios'
 import { AuthProvider } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { RedisService } from '../redis/redis.service'
+import {
+  isValidVietnamesePhone,
+  normalizeVietnamesePhone,
+  VN_PHONE_ERROR_MESSAGE,
+} from '../common/utils/vn-phone.util'
 import { CustomerRegisterDto } from './dto/customer-register.dto'
 import { CustomerLoginDto } from './dto/customer-login.dto'
 
@@ -27,6 +32,7 @@ export interface SocialProfilePayload {
 @Injectable()
 export class CustomerAuthService {
   private readonly logger = new Logger(CustomerAuthService.name)
+  private readonly addressBackfillLocks = new Map<string, Promise<void>>()
 
   constructor(
     private readonly prisma: PrismaService,
@@ -116,13 +122,14 @@ export class CustomerAuthService {
       throw new UnauthorizedException('Email hoặc mật khẩu không chính xác')
     }
 
+    const activeAddresses = await this.getActiveShippingAddresses(customer.id, customer)
     return this.generateTokensAndSession({
       id: customer.id,
       email: customer.email,
       fullName: customer.fullName,
       phone: customer.phone,
       address: customer.address,
-      shippingAddresses: this.normalizeShippingAddresses(customer),
+      shippingAddresses: activeAddresses,
       avatarUrl: customer.avatarUrl,
       authProvider: customer.authProvider,
     })
@@ -148,9 +155,11 @@ export class CustomerAuthService {
       throw new NotFoundException('Không tìm thấy thông tin khách hàng')
     }
 
+    const activeAddresses = await this.getActiveShippingAddresses(customerId, customer)
+
     return {
       ...customer,
-      shippingAddresses: this.normalizeShippingAddresses(customer),
+      shippingAddresses: activeAddresses,
     }
   }
 
@@ -158,6 +167,80 @@ export class CustomerAuthService {
     const sessionKey = `customer_session:${customerId}`
     await this.redisService.del(sessionKey)
     return { success: true, message: 'Đăng xuất thành công' }
+  }
+
+  async refreshSession(rawRefreshToken: string) {
+    const token = (rawRefreshToken || '').trim()
+    if (!token) {
+      throw new UnauthorizedException('Thiếu refresh token')
+    }
+
+    const refreshSecret =
+      this.configService.get<string>('JWT_REFRESH_SECRET') || 'customer-refresh-secret-dev'
+
+    let payload: any
+    try {
+      payload = this.jwtService.verify(token, { secret: refreshSecret })
+    } catch {
+      throw new UnauthorizedException('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại')
+    }
+
+    if (payload?.type !== 'CUSTOMER' || !payload?.sub) {
+      throw new UnauthorizedException('Token không hợp lệ cho khách hàng')
+    }
+
+    const sessionKey = `customer_session:${payload.sub}`
+    const rawSession = await this.redisService.get(sessionKey)
+    if (!rawSession) {
+      throw new UnauthorizedException('Phiên đăng nhập đã hết hạn hoặc đã đăng xuất')
+    }
+
+    const customer = await this.prisma.customer.findFirst({
+      where: { id: payload.sub, deletedAt: null, isActive: true },
+    })
+    if (!customer) {
+      throw new UnauthorizedException('Tài khoản khách hàng không tồn tại hoặc đã bị khóa')
+    }
+
+    const activeAddresses = await this.getActiveShippingAddresses(customer.id, customer)
+    return this.generateTokensAndSession({
+      id: customer.id,
+      email: customer.email,
+      fullName: customer.fullName,
+      phone: customer.phone,
+      address: customer.address,
+      shippingAddresses: activeAddresses,
+      avatarUrl: customer.avatarUrl,
+      authProvider: customer.authProvider,
+    })
+  }
+
+  private mapAddressRecord(record: {
+    id: string
+    label: string | null
+    recipientName: string
+    phone: string
+    address: string
+    isDefault: boolean
+    previousId?: string | null
+    replacedById?: string | null
+    action?: string
+    createdAt?: Date
+    deletedAt?: Date | null
+  }) {
+    return {
+      id: record.id,
+      label: record.label || '',
+      recipientName: record.recipientName,
+      phone: record.phone,
+      address: record.address,
+      isDefault: record.isDefault,
+      ...(record.previousId !== undefined && { previousId: record.previousId }),
+      ...(record.replacedById !== undefined && { replacedById: record.replacedById }),
+      ...(record.action !== undefined && { action: record.action }),
+      ...(record.createdAt !== undefined && { createdAt: record.createdAt }),
+      ...(record.deletedAt !== undefined && { deletedAt: record.deletedAt }),
+    }
   }
 
   private normalizeShippingAddresses(customer: {
@@ -187,7 +270,8 @@ export class CustomerAuthService {
           address: typeof item.address === 'string' ? item.address.trim().slice(0, 500) : '',
           isDefault: Boolean(item.isDefault),
         }))
-        .filter((item) => item.phone || item.address)
+        // Chỉ giữ các bản ghi có đủ SĐT và địa chỉ
+        .filter((item) => Boolean(item.phone && item.address))
 
       if (cleaned.length > 0) {
         const defaultIdx = cleaned.findIndex((item) => item.isDefault)
@@ -199,7 +283,8 @@ export class CustomerAuthService {
 
     const legacyPhone = (customer.phone || '').trim()
     const legacyAddress = (customer.address || '').trim()
-    if (legacyPhone || legacyAddress) {
+    // Chỉ tự chuyển dữ liệu cũ sang sổ địa chỉ khi CÓ ĐỦ cả SĐT và địa chỉ
+    if (legacyPhone && legacyAddress) {
       return [
         {
           id: 'primary',
@@ -212,6 +297,329 @@ export class CustomerAuthService {
       ]
     }
     return []
+  }
+
+  private async syncCustomerAddressSnapshot(customerId: string) {
+    const activeRecords = await this.prisma.customerShippingAddress.findMany({
+      where: { customerId, deletedAt: null },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+    })
+
+    const mapped = activeRecords.map((r) => ({
+      id: r.id,
+      label: r.label || '',
+      recipientName: r.recipientName,
+      phone: r.phone,
+      address: r.address,
+      isDefault: r.isDefault,
+    }))
+
+    const defaultAddr = mapped.find((a) => a.isDefault) || mapped[0]
+    await this.prisma.customer.update({
+      where: { id: customerId },
+      data: {
+        phone: defaultAddr ? defaultAddr.phone : undefined,
+        address: defaultAddr ? defaultAddr.address : null,
+        shippingAddresses: mapped,
+      },
+    })
+
+    return mapped
+  }
+
+  async getActiveShippingAddresses(
+    customerId: string,
+    customerHint?: {
+      fullName?: string | null
+      phone?: string | null
+      address?: string | null
+      shippingAddresses?: unknown
+    },
+  ) {
+    if (!this.prisma.customerShippingAddress) {
+      return customerHint ? this.normalizeShippingAddresses(customerHint) : []
+    }
+
+    let records = await this.prisma.customerShippingAddress.findMany({
+      where: { customerId, deletedAt: null },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+    })
+
+    // Nếu chưa có bất kỳ bản ghi lịch sử nào (kể cả đã xóa mềm), tự khởi tạo từ dữ liệu cũ hợp lệ (đủ SĐT + địa chỉ)
+    // Dùng in-flight lock theo customerId để tránh 2 request song song tạo trùng bản ghi
+    if (records.length === 0) {
+      let lock = this.addressBackfillLocks.get(customerId)
+      if (!lock) {
+        lock = (async () => {
+          const totalEver = await this.prisma.customerShippingAddress.count({
+            where: { customerId },
+          })
+          if (totalEver === 0) {
+            const source =
+              customerHint ||
+              (await this.prisma.customer.findFirst({
+                where: { id: customerId, deletedAt: null },
+                select: { fullName: true, phone: true, address: true, shippingAddresses: true },
+              }))
+            const legacyValid = source ? this.normalizeShippingAddresses(source) : []
+            for (const item of legacyValid) {
+              await this.prisma.customerShippingAddress.create({
+                data: {
+                  customerId,
+                  label: item.label || 'Mặc định',
+                  recipientName: item.recipientName || source?.fullName || '',
+                  phone: item.phone,
+                  address: item.address,
+                  isDefault: item.isDefault,
+                  action: 'CREATED',
+                },
+              })
+            }
+          }
+        })().finally(() => {
+          this.addressBackfillLocks.delete(customerId)
+        })
+        this.addressBackfillLocks.set(customerId, lock)
+      }
+      await lock
+      records = await this.prisma.customerShippingAddress.findMany({
+        where: { customerId, deletedAt: null },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+      })
+    }
+
+    return records.map((r) => this.mapAddressRecord(r))
+  }
+
+  async getShippingAddressHistory(customerId: string) {
+    const records = await this.prisma.customerShippingAddress.findMany({
+      where: { customerId },
+      orderBy: { createdAt: 'desc' },
+    })
+    return records.map((r) => this.mapAddressRecord(r))
+  }
+
+  async createShippingAddress(
+    customerId: string,
+    dto: {
+      label?: string
+      recipientName: string
+      phone: string
+      address: string
+      isDefault?: boolean
+    },
+  ) {
+    const customer = await this.prisma.customer.findFirst({
+      where: { id: customerId, deletedAt: null },
+      select: { id: true, fullName: true },
+    })
+    if (!customer) {
+      throw new NotFoundException('Không tìm thấy thông tin khách hàng')
+    }
+
+    const recipientName = (dto.recipientName || '').trim().slice(0, 120)
+    const phone = normalizeVietnamesePhone(dto.phone || '').slice(0, 30)
+    const address = (dto.address || '').trim().slice(0, 500)
+    const label = (dto.label || '').trim().slice(0, 60)
+
+    if (!recipientName || !phone || !address) {
+      throw new BadRequestException(
+        'Vui lòng nhập đầy đủ họ tên người nhận, số điện thoại và địa chỉ giao hàng',
+      )
+    }
+    if (!isValidVietnamesePhone(phone)) {
+      throw new BadRequestException(VN_PHONE_ERROR_MESSAGE)
+    }
+
+    const activeCount = await this.prisma.customerShippingAddress.count({
+      where: { customerId, deletedAt: null },
+    })
+    if (activeCount >= 20) {
+      throw new BadRequestException('Bạn chỉ có thể lưu tối đa 20 địa chỉ giao hàng đang hoạt động')
+    }
+
+    const shouldBeDefault = Boolean(dto.isDefault) || activeCount === 0
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      if (shouldBeDefault) {
+        await tx.customerShippingAddress.updateMany({
+          where: { customerId, deletedAt: null, isDefault: true },
+          data: { isDefault: false },
+        })
+      }
+
+      return tx.customerShippingAddress.create({
+        data: {
+          customerId,
+          label: label || null,
+          recipientName,
+          phone,
+          address,
+          isDefault: shouldBeDefault,
+          action: 'CREATED',
+        },
+      })
+    })
+
+    const shippingAddresses = await this.syncCustomerAddressSnapshot(customerId)
+    return {
+      address: this.mapAddressRecord(created),
+      shippingAddresses,
+    }
+  }
+
+  /**
+   * Append-only update:
+   * - KHÔNG sửa đè bản ghi cũ, KHÔNG xóa khỏi DB
+   * - Tạo bản ghi MỚI (action = 'UPDATED', previousId = existing.id)
+   * - Đánh dấu bản ghi cũ deletedAt = now, isDefault = false, replacedById = newRecord.id
+   */
+  async updateShippingAddress(
+    customerId: string,
+    addressId: string,
+    dto: {
+      label?: string
+      recipientName: string
+      phone: string
+      address: string
+      isDefault?: boolean
+    },
+  ) {
+    const existing = await this.prisma.customerShippingAddress.findFirst({
+      where: { id: addressId, customerId, deletedAt: null },
+    })
+    if (!existing) {
+      throw new NotFoundException('Không tìm thấy địa chỉ giao hàng')
+    }
+
+    const recipientName = (dto.recipientName || '').trim().slice(0, 120)
+    const phone = normalizeVietnamesePhone(dto.phone || '').slice(0, 30)
+    const address = (dto.address || '').trim().slice(0, 500)
+    const label = (dto.label || '').trim().slice(0, 60)
+
+    if (!recipientName || !phone || !address) {
+      throw new BadRequestException(
+        'Vui lòng nhập đầy đủ họ tên người nhận, số điện thoại và địa chỉ giao hàng',
+      )
+    }
+    if (!isValidVietnamesePhone(phone)) {
+      throw new BadRequestException(VN_PHONE_ERROR_MESSAGE)
+    }
+
+    const shouldBeDefault = dto.isDefault !== undefined ? Boolean(dto.isDefault) : existing.isDefault
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      if (shouldBeDefault) {
+        await tx.customerShippingAddress.updateMany({
+          where: { customerId, deletedAt: null, isDefault: true },
+          data: { isDefault: false },
+        })
+      }
+
+      const newRecord = await tx.customerShippingAddress.create({
+        data: {
+          customerId,
+          label: label || null,
+          recipientName,
+          phone,
+          address,
+          isDefault: shouldBeDefault,
+          previousId: existing.id,
+          action: 'UPDATED',
+        },
+      })
+
+      await tx.customerShippingAddress.update({
+        where: { id: existing.id },
+        data: {
+          isDefault: false,
+          deletedAt: new Date(),
+          replacedById: newRecord.id,
+        },
+      })
+
+      // Đảm bảo luôn có 1 địa chỉ mặc định nếu vẫn còn địa chỉ hoạt động
+      const hasDefault = await tx.customerShippingAddress.count({
+        where: { customerId, deletedAt: null, isDefault: true },
+      })
+      if (hasDefault === 0) {
+        await tx.customerShippingAddress.update({
+          where: { id: newRecord.id },
+          data: { isDefault: true },
+        })
+        newRecord.isDefault = true
+      }
+
+      return newRecord
+    })
+
+    const shippingAddresses = await this.syncCustomerAddressSnapshot(customerId)
+    return {
+      address: this.mapAddressRecord(created),
+      shippingAddresses,
+    }
+  }
+
+  async setDefaultShippingAddress(customerId: string, addressId: string) {
+    const existing = await this.prisma.customerShippingAddress.findFirst({
+      where: { id: addressId, customerId, deletedAt: null },
+    })
+    if (!existing) {
+      throw new NotFoundException('Không tìm thấy địa chỉ giao hàng')
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.customerShippingAddress.updateMany({
+        where: { customerId, deletedAt: null, isDefault: true },
+        data: { isDefault: false },
+      })
+      await tx.customerShippingAddress.update({
+        where: { id: existing.id },
+        data: { isDefault: true },
+      })
+    })
+
+    const shippingAddresses = await this.syncCustomerAddressSnapshot(customerId)
+    return { shippingAddresses }
+  }
+
+  /**
+   * Soft-delete ONLY: giữ nguyên bản ghi trong DB để bảo toàn 100% lịch sử.
+   */
+  async deleteShippingAddress(customerId: string, addressId: string) {
+    const existing = await this.prisma.customerShippingAddress.findFirst({
+      where: { id: addressId, customerId, deletedAt: null },
+    })
+    if (!existing) {
+      throw new NotFoundException('Không tìm thấy địa chỉ giao hàng')
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.customerShippingAddress.update({
+        where: { id: existing.id },
+        data: {
+          isDefault: false,
+          deletedAt: new Date(),
+          action: 'DELETED',
+        },
+      })
+
+      if (existing.isDefault) {
+        const nextActive = await tx.customerShippingAddress.findFirst({
+          where: { customerId, deletedAt: null },
+          orderBy: { createdAt: 'desc' },
+        })
+        if (nextActive) {
+          await tx.customerShippingAddress.update({
+            where: { id: nextActive.id },
+            data: { isDefault: true },
+          })
+        }
+      }
+    })
+
+    const shippingAddresses = await this.syncCustomerAddressSnapshot(customerId)
+    return { shippingAddresses }
   }
 
   async updateProfile(
@@ -754,7 +1162,7 @@ export class CustomerAuthService {
 
     const accessToken = this.jwtService.sign(payload, {
       secret: accessSecret,
-      expiresIn: '15m',
+      expiresIn: '2h',
     })
 
     const refreshToken = this.jwtService.sign(payload, {

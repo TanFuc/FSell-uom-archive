@@ -13,6 +13,8 @@ import {
   User,
   CheckCircle2,
   Image as ImageIcon,
+  Clock,
+  RefreshCw,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
@@ -40,6 +42,8 @@ interface PaymentTransferModalProps {
   onSkip?: () => void
 }
 
+const QR_SESSION_SECONDS = 15 * 60
+
 export function PaymentTransferModal({
   isOpen,
   onClose,
@@ -56,12 +60,37 @@ export function PaymentTransferModal({
   const [uploading, setUploading] = useState(false)
   const [uploadSuccess, setUploadSuccess] = useState(false)
   const [qrAttempt, setQrAttempt] = useState(0)
+  const [qrRefreshNonce, setQrRefreshNonce] = useState(0)
+  const [remainingSeconds, setRemainingSeconds] = useState(QR_SESSION_SECONDS)
   const [downloadingQr, setDownloadingQr] = useState(false)
   const zoomDialog = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
     setQrAttempt(0)
   }, [orderNumber, totalVND, paymentSettings?.bankId, paymentSettings?.accountNumber, paymentSettings?.activeTemplateId])
+
+  useEffect(() => {
+    if (!isOpen) return
+    setRemainingSeconds(QR_SESSION_SECONDS)
+  }, [isOpen, orderNumber])
+
+  useEffect(() => {
+    if (!isOpen || uploadSuccess || remainingSeconds <= 0) return
+    const timer = window.setInterval(() => {
+      setRemainingSeconds((prev) => (prev > 0 ? prev - 1 : 0))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [isOpen, uploadSuccess, remainingSeconds])
+
+  const handleResetQrTimer = () => {
+    setRemainingSeconds(QR_SESSION_SECONDS)
+    setQrAttempt(0)
+    setQrRefreshNonce((prev) => prev + 1)
+    toast.success('Đã làm mới thời gian mã QR (15 phút)')
+  }
+
+  const isQrExpired = remainingSeconds <= 0
+  const formattedCountdown = `${String(Math.floor(remainingSeconds / 60)).padStart(2, '0')}:${String(remainingSeconds % 60).padStart(2, '0')}`
 
   if (!isOpen) return null
 
@@ -262,16 +291,51 @@ export function PaymentTransferModal({
                 <div className="space-y-5">
                   {/* Mã QR */}
                   <div className="flex flex-col items-center gap-3 border-b border-stone-200 pb-4 text-center">
+                    <div
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-mono border ${
+                        isQrExpired
+                          ? 'bg-red-50 border-red-200 text-red-700'
+                          : remainingSeconds <= 120
+                          ? 'bg-amber-50 border-amber-200 text-amber-800'
+                          : 'bg-white border-stone-200 text-[#4A4238]'
+                      }`}
+                    >
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isQrExpired
+                          ? 'Mã QR đã quá thời gian — Nhấn làm mới để tiếp tục'
+                          : `Hiệu lực QR: ${formattedCountdown}`}
+                      </span>
+                    </div>
+
                     {qrImageUrl ? (
-                      <div className="bg-white p-2.5 border border-stone-200 shadow-sm max-w-[200px]">
+                      <div className="relative bg-white p-2.5 border border-stone-200 shadow-sm max-w-[200px]">
                         <img
+                          key={`${qrImageUrl}-${qrRefreshNonce}`}
                           src={qrImageUrl}
                           alt="Mã QR chuyển khoản"
-                          className="w-full aspect-square object-contain"
+                          className={`w-full aspect-square object-contain transition-opacity ${
+                            isQrExpired ? 'opacity-20 blur-[1px]' : 'opacity-100'
+                          }`}
                           onError={() => {
                             setQrAttempt((prev) => prev + 1)
                           }}
                         />
+                        {isQrExpired && (
+                          <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 p-3 text-center">
+                            <p className="text-xs font-medium text-[#4A4238] mb-2">
+                              Hết thời gian QR
+                            </p>
+                            <button
+                              type="button"
+                              onClick={handleResetQrTimer}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#4A4238] text-white hover:bg-[#8C7E6A] text-[11px] uppercase tracking-wider font-medium"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>Reset thời gian QR</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="w-40 h-40 bg-stone-100 border border-dashed border-stone-300 flex flex-col items-center justify-center text-stone-400 p-3">
@@ -281,10 +345,13 @@ export function PaymentTransferModal({
                     )}
                     {qrImageUrl && (
                       <div className="flex w-full flex-wrap justify-center gap-2">
-                        <button type="button" onClick={() => zoomDialog.current?.showModal()} className="inline-flex min-h-11 items-center gap-2 border border-stone-300 px-3 text-xs">
+                        <button type="button" onClick={handleResetQrTimer} className="inline-flex min-h-11 items-center gap-2 border border-stone-300 bg-white px-3 text-xs text-[#4A4238] hover:border-[#4A4238]">
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Reset QR
+                        </button>
+                        <button type="button" onClick={() => zoomDialog.current?.showModal()} disabled={isQrExpired} className="inline-flex min-h-11 items-center gap-2 border border-stone-300 px-3 text-xs disabled:opacity-50">
                           <Maximize2 className="h-4 w-4" aria-hidden="true" /> Phóng to QR
                         </button>
-                        <button type="button" onClick={downloadQr} disabled={downloadingQr} className="inline-flex min-h-11 items-center gap-2 bg-[#4A4238] px-3 text-xs text-white disabled:opacity-60">
+                        <button type="button" onClick={downloadQr} disabled={downloadingQr || isQrExpired} className="inline-flex min-h-11 items-center gap-2 bg-[#4A4238] px-3 text-xs text-white disabled:opacity-60">
                           <Download className="h-4 w-4" aria-hidden="true" /> {downloadingQr ? 'Đang tải…' : 'Tải QR'}
                         </button>
                       </div>

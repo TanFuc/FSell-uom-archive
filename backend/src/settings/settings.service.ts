@@ -545,6 +545,9 @@ export class SettingsService {
         }),
         ...(templates !== undefined && { transferTemplates: templates }),
         ...((dto.activeTemplateId !== undefined || templates !== undefined) && { activeTemplateId }),
+        ...(dto.syncUnpaidOrdersToSapo !== undefined && {
+          syncUnpaidOrdersToSapo: dto.syncUnpaidOrdersToSapo,
+        }),
         ...(dto.note !== undefined && { note: dto.note }),
         updatedBy: userId,
       },
@@ -558,6 +561,7 @@ export class SettingsService {
         transferInstruction: dto.transferInstruction || '',
         transferTemplates: templates || [],
         activeTemplateId,
+        syncUnpaidOrdersToSapo: dto.syncUnpaidOrdersToSapo ?? false,
         note: dto.note || '',
         updatedBy: userId,
       },

@@ -5,19 +5,37 @@ import Link from 'next/link'
 import { ArrowLeft, ChevronRight, ShoppingBag, QrCode } from 'lucide-react'
 import { useLocale } from 'next-intl'
 import { api } from '@/lib/api'
+import { useCustomerStore } from '@/lib/customer-store'
 
 export default function MyOrdersPage() {
   const locale = useLocale()
+  const { isAuthenticated, openAuthModal } = useCustomerStore()
   const [orders, setOrders] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
+  const [authRequired, setAuthRequired] = useState(false)
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setOrders([])
+      setAuthRequired(true)
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    setAuthRequired(false)
     api
       .getMyOrders()
-      .then((data) => setOrders(data || []))
-      .catch((err) => console.error(err))
+      .then((data) => {
+        setOrders(Array.isArray(data) ? data : [])
+      })
+      .catch((err: any) => {
+        console.error(err)
+        if (err?.response?.status === 401) {
+          setAuthRequired(true)
+        }
+      })
       .finally(() => setLoading(false))
-  }, [])
+  }, [isAuthenticated])
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -76,6 +94,23 @@ export default function MyOrdersPage() {
           <div className="min-h-[50vh] flex flex-col items-center justify-center">
             <div className="w-8 h-8 border-2 border-[#8C7E6A] border-t-transparent rounded-full animate-spin mb-3" />
             <p className="text-xs uppercase tracking-[0.2em] text-[#8C7E6A] font-thin">Đang tải danh sách đơn...</p>
+          </div>
+        ) : authRequired ? (
+          <div className="min-h-[50vh] bg-white border border-stone-200 p-8 text-center flex flex-col items-center justify-center shadow-sm">
+            <ShoppingBag className="w-12 h-12 text-[#8C7E6A] stroke-[1.2] mb-3 opacity-60" />
+            <h3 className="font-serif text-base uppercase tracking-wider mb-1 font-light">
+              Vui lòng đăng nhập để xem lịch sử đơn hàng
+            </h3>
+            <p className="text-xs text-stone-500 mb-5 font-thin">
+              Phiên đăng nhập của bạn đã hết hạn hoặc chưa đăng nhập.
+            </p>
+            <button
+              type="button"
+              onClick={() => openAuthModal('Vui lòng đăng nhập để xem danh sách đơn hàng của bạn')}
+              className="btn text-xs tracking-[0.2em] uppercase px-6 py-2.5 bg-[#4A4238] text-white hover:bg-[#8C7E6A] transition-colors font-light"
+            >
+              Đăng nhập ngay
+            </button>
           </div>
         ) : orders.length === 0 ? (
           <div className="min-h-[50vh] bg-white border border-stone-200 p-8 text-center flex flex-col items-center justify-center shadow-sm">

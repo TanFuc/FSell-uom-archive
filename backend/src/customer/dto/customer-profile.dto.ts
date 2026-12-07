@@ -62,6 +62,29 @@ export class UpdateCustomerProfileDto {
   shippingAddresses?: ShippingAddressItemDto[]
 }
 
+export class SaveShippingAddressDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  label?: string
+
+  @IsString({ message: 'Vui lòng nhập họ và tên người nhận' })
+  @MaxLength(120)
+  recipientName: string
+
+  @IsString({ message: 'Vui lòng nhập số điện thoại' })
+  @MaxLength(30)
+  phone: string
+
+  @IsString({ message: 'Vui lòng nhập địa chỉ giao hàng chi tiết' })
+  @MaxLength(500)
+  address: string
+
+  @IsOptional()
+  @IsBoolean()
+  isDefault?: boolean
+}
+
 export class ChangeCustomerPasswordDto {
   @IsOptional()
   @IsString()

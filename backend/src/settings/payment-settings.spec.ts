@@ -45,7 +45,7 @@ describe('payment settings updates', () => {
     await service.updatePaymentSettings(await parse(data), 'admin')
     expect(upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: { id: 'singleton', ...data, updatedBy: 'admin' },
+        create: { id: 'singleton', ...data, syncUnpaidOrdersToSapo: false, updatedBy: 'admin' },
         update: { ...data, updatedBy: 'admin' },
       }),
     )

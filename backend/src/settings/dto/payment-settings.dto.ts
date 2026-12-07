@@ -3,6 +3,7 @@ import { Type } from 'class-transformer'
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsObject,
   IsOptional,
   IsString,
@@ -79,6 +80,14 @@ export class UpdatePaymentSettingsDto {
   @Type(() => Object)
   @IsString()
   transferInstruction?: string
+
+  @ApiPropertyOptional({
+    description: 'Luôn đẩy đơn hàng chưa xác nhận chuyển khoản sang Sapo (mặc định: false)',
+  })
+  @IsOptional()
+  @Type(() => Object)
+  @IsBoolean()
+  syncUnpaidOrdersToSapo?: boolean
 
   @ApiPropertyOptional({ description: 'Ghi chú thêm' })
   @IsOptional()

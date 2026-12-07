@@ -23,17 +23,21 @@ export interface CustomerUser {
 
 export function getCustomerShippingAddresses(customer: CustomerUser | null | undefined): CustomerShippingAddress[] {
   if (!customer) return []
-  if (Array.isArray(customer.shippingAddresses) && customer.shippingAddresses.length > 0) {
-    const defaultIdx = customer.shippingAddresses.findIndex((item) => item.isDefault)
+  if (Array.isArray(customer.shippingAddresses)) {
+    const valid = customer.shippingAddresses.filter(
+      (item) => Boolean(item?.phone?.trim() && item?.address?.trim()),
+    )
+    if (valid.length === 0) return []
+    const defaultIdx = valid.findIndex((item) => item.isDefault)
     const activeIdx = defaultIdx >= 0 ? defaultIdx : 0
-    return customer.shippingAddresses.map((item, idx) => ({
+    return valid.map((item, idx) => ({
       ...item,
       isDefault: idx === activeIdx,
     }))
   }
   const phone = (customer.phone || '').trim()
   const address = (customer.address || '').trim()
-  if (phone || address) {
+  if (phone && address) {
     return [
       {
         id: 'primary',

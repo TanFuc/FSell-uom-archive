@@ -115,7 +115,11 @@ class ApiClient {
         const originalRequest: any = error.config
 
         if (error.response?.status === 401 && !originalRequest._retry) {
-          if (originalRequest.url?.includes("/auth/login") || originalRequest.url?.includes("/customer/auth/login")) {
+          if (
+            originalRequest.url?.includes("/auth/login") ||
+            originalRequest.url?.includes("/customer/auth/login") ||
+            originalRequest.url?.includes("/customer/auth/refresh")
+          ) {
             return Promise.reject(error)
           }
 
@@ -160,12 +164,61 @@ class ApiClient {
               return Promise.reject(refreshError)
             }
           } else {
-            if (typeof window !== "undefined") {
-              localStorage.removeItem("customerAccessToken")
-              localStorage.removeItem("customerRefreshToken")
-              document.cookie = "customerAccessToken=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT"
+            try {
+              const customerRefreshToken =
+                typeof window !== "undefined" ? localStorage.getItem("customerRefreshToken") : null
+              if (!customerRefreshToken) {
+                throw new Error("No customer refresh token")
+              }
+
+              const effectiveBase = getEffectiveApiBaseUrl()
+              const { data } = await axios.post(`${effectiveBase}/customer/auth/refresh`, {
+                refreshToken: customerRefreshToken,
+              })
+              const refreshed = data?.data !== undefined ? data.data : data
+              if (!refreshed?.accessToken) {
+                throw new Error("Invalid refresh response")
+              }
+
+              if (typeof window !== "undefined") {
+                localStorage.setItem("customerAccessToken", refreshed.accessToken)
+                if (refreshed.refreshToken) {
+                  localStorage.setItem("customerRefreshToken", refreshed.refreshToken)
+                }
+                import("@/lib/customer-store")
+                  .then(({ useCustomerStore }) => {
+                    const state = useCustomerStore.getState()
+                    if (refreshed.customer) {
+                      state.setCustomerAuth({
+                        customer: refreshed.customer,
+                        accessToken: refreshed.accessToken,
+                        refreshToken: refreshed.refreshToken || customerRefreshToken,
+                      })
+                    }
+                  })
+                  .catch(() => {})
+              }
+
+              originalRequest.headers.Authorization = `Bearer ${refreshed.accessToken}`
+              return this.client(originalRequest)
+            } catch (refreshError: any) {
+              if (typeof window !== "undefined") {
+                localStorage.removeItem("customerAccessToken")
+                localStorage.removeItem("customerRefreshToken")
+                document.cookie = "customerAccessToken=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT"
+                import("@/lib/customer-store")
+                  .then(({ useCustomerStore }) => {
+                    const state = useCustomerStore.getState()
+                    const wasAuthenticated = state.isAuthenticated
+                    state.logout()
+                    if (wasAuthenticated && !state.isAuthModalOpen) {
+                      state.openAuthModal("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại để tiếp tục")
+                    }
+                  })
+                  .catch(() => {})
+              }
+              return Promise.reject(refreshError)
             }
-            return Promise.reject(error)
           }
         }
 
@@ -689,7 +742,7 @@ class ApiClient {
   async checkoutOrder(data: {
     cartId: string
     itemIds?: string[]
-    customerEmail: string
+    customerEmail?: string
     customerName: string
     phoneNumber: string
     shippingAddress: string
@@ -785,6 +838,46 @@ class ApiClient {
     return res.data?.data !== undefined ? res.data.data : res.data
   }
 
+  async customerGetShippingAddresses(): Promise<any[]> {
+    const res = await this.client.get('/customer/auth/shipping-addresses')
+    return res.data?.data !== undefined ? res.data.data : res.data
+  }
+
+  async customerCreateShippingAddress(data: {
+    label?: string
+    recipientName: string
+    phone: string
+    address: string
+    isDefault?: boolean
+  }): Promise<{ address: any; shippingAddresses: any[] }> {
+    const res = await this.client.post('/customer/auth/shipping-addresses', data)
+    return res.data?.data !== undefined ? res.data.data : res.data
+  }
+
+  async customerUpdateShippingAddress(
+    id: string,
+    data: {
+      label?: string
+      recipientName: string
+      phone: string
+      address: string
+      isDefault?: boolean
+    },
+  ): Promise<{ address: any; shippingAddresses: any[] }> {
+    const res = await this.client.put(`/customer/auth/shipping-addresses/${id}`, data)
+    return res.data?.data !== undefined ? res.data.data : res.data
+  }
+
+  async customerSetDefaultShippingAddress(id: string): Promise<{ shippingAddresses: any[] }> {
+    const res = await this.client.put(`/customer/auth/shipping-addresses/${id}/default`)
+    return res.data?.data !== undefined ? res.data.data : res.data
+  }
+
+  async customerDeleteShippingAddress(id: string): Promise<{ shippingAddresses: any[] }> {
+    const res = await this.client.delete(`/customer/auth/shipping-addresses/${id}`)
+    return res.data?.data !== undefined ? res.data.data : res.data
+  }
+
   // ==================== PAYMENT SETTINGS & ORDER PROOF ====================
   async getPaymentSettings(): Promise<{
     id: string
@@ -796,6 +889,7 @@ class ApiClient {
     transferInstruction: string
     transferTemplates?: { id: string; name: string; content: string }[]
     activeTemplateId?: string | null
+    syncUnpaidOrdersToSapo?: boolean
     note?: string | null
   }> {
     const res = await this.client.get(`/settings/payment`)
@@ -811,6 +905,7 @@ class ApiClient {
     transferInstruction?: string
     transferTemplates?: { id: string; name: string; content: string }[]
     activeTemplateId?: string | null
+    syncUnpaidOrdersToSapo?: boolean
     note?: string
   }): Promise<any> {
     const res = await this.client.put(`/settings/payment`, data)

@@ -13,6 +13,11 @@ import { RedisService } from '../redis/redis.service'
 import { MailService } from '../mail/mail.service'
 import { UploadService } from '../upload/upload.service'
 import { CreateOrderCheckoutDto } from './dto/create-order.dto'
+import {
+  isValidVietnamesePhone,
+  normalizeVietnamesePhone,
+  VN_PHONE_ERROR_MESSAGE,
+} from '../common/utils/vn-phone.util'
 import { CreateFulfillmentDto } from './dto/create-fulfillment.dto'
 import { createOrderAccessToken, matchesOrderAccessToken } from './order-access'
 
@@ -155,22 +160,51 @@ export class OrderService {
       throw new BadRequestException('Vui lòng chọn ít nhất một sản phẩm để đặt hàng')
     }
 
-    // 3. Tính tổng tiền & sinh mã đơn hàng
+    // 3. Xác thực đầy đủ họ tên, số điện thoại (đúng định dạng SĐT Việt Nam), địa chỉ và tự động lấy email từ tài khoản khách hàng
+    const customerName = (dto.customerName || '').trim()
+    const phoneNumber = normalizeVietnamesePhone(dto.phoneNumber || '')
+    const shippingAddress = (dto.shippingAddress || '').trim()
+
+    if (!customerName || !phoneNumber || !shippingAddress) {
+      throw new BadRequestException(
+        'Vui lòng điền đầy đủ họ tên người nhận, số điện thoại và địa chỉ giao hàng',
+      )
+    }
+    if (!isValidVietnamesePhone(phoneNumber)) {
+      throw new BadRequestException(VN_PHONE_ERROR_MESSAGE)
+    }
+
+    const resolvedCustomerId = customerId || cart.customerId || null
+    let resolvedEmail = (dto.customerEmail || '').toLowerCase().trim()
+    if (resolvedCustomerId) {
+      const customerRecord = await this.prisma.customer.findUnique({
+        where: { id: resolvedCustomerId },
+        select: { email: true },
+      })
+      if (customerRecord?.email) {
+        resolvedEmail = customerRecord.email.toLowerCase().trim()
+      }
+    }
+    if (!resolvedEmail) {
+      throw new BadRequestException('Không tìm thấy địa chỉ email cho đơn hàng')
+    }
+
+    // 4. Tính tổng tiền & sinh mã đơn hàng
     const totalVND = itemsToOrder.reduce(
       (sum, item) => sum + item.priceVND * item.quantity,
       0,
     )
     const orderNumber = `UOM-${Date.now().toString().slice(-6)}`
 
-    // 4. Tạo Order & OrderItem
+    // 5. Tạo Order & OrderItem
     const newOrder = await this.prisma.order.create({
       data: {
         orderNumber,
-        customerId: customerId || cart.customerId || null,
-        customerEmail: dto.customerEmail.toLowerCase().trim(),
-        customerName: dto.customerName.trim(),
-        phoneNumber: dto.phoneNumber.trim(),
-        shippingAddress: dto.shippingAddress.trim(),
+        customerId: resolvedCustomerId,
+        customerEmail: resolvedEmail,
+        customerName,
+        phoneNumber,
+        shippingAddress,
         note: dto.note?.trim() || null,
         totalVND,
         isDraft: false,
@@ -215,11 +249,52 @@ export class OrderService {
       })
     }
 
-    // 6. Đẩy đơn sang Sapo (POST /admin/orders.json)
+    // 6. Chỉ đẩy đơn sang Sapo ngay lúc checkout nếu Admin bật cấu hình "Luôn gửi đơn chưa chuyển khoản sang Sapo"
+    if (paymentSettings?.syncUnpaidOrdersToSapo) {
+      await this.syncOrderToSapoIfNeeded(newOrder)
+    } else {
+      this.logger.log(
+        `Đơn hàng #${orderNumber} chưa xác nhận chuyển khoản — tạm chưa gửi sang Sapo (theo cấu hình mặc định).`,
+      )
+    }
+
+    const resultOrder = await this.getOrderByIdOrNumber(newOrder.id)
+    this.mailService.sendOrderConfirmation(resultOrder as any).catch((err) => {
+      this.logger.warn(`Lỗi gửi mail sau khi checkout đơn ${resultOrder.orderNumber}: ${err.message}`)
+    })
+    return { ...resultOrder, paymentAccessToken: createOrderAccessToken(resultOrder.id, accessSecret) }
+  }
+
+  /**
+   * Đẩy đơn hàng sang Sapo nếu đơn chưa từng được đồng bộ (idempotent theo sapoOrderId).
+   * Không throw lỗi ra ngoài để tránh làm gián đoạn trải nghiệm khách hàng khi Sapo gặp sự cố.
+   */
+  private async syncOrderToSapoIfNeeded(order: {
+    id: string
+    orderNumber: string
+    sapoOrderId?: string | null
+    customerEmail: string
+    customerName: string
+    phoneNumber: string
+    shippingAddress: string
+    note?: string | null
+    items?: Array<{ productTitle: string; priceVND: number; quantity: number }>
+  }) {
+    if (order.sapoOrderId) {
+      return
+    }
+
     try {
+      const items =
+        order.items && order.items.length > 0
+          ? order.items
+          : await this.prisma.orderItem.findMany({
+              where: { orderId: order.id, deletedAt: null },
+            })
+
       const sapoPayload = {
         order: {
-          email: dto.customerEmail,
+          email: order.customerEmail,
           financial_status: 'pending',
           fulfillment_status: null,
           inventory_behaviour: 'decrement_obeying_policy',
@@ -228,16 +303,16 @@ export class OrderService {
           source_name: 'UOM Website',
           source: 'UOM Website',
           tags: 'UOM Website',
-          note: dto.note || `Đơn hàng từ UOM Website: ${orderNumber}`,
-          line_items: itemsToOrder.map((item) => ({
-            title: item.product?.nameVi || 'Sản phẩm',
+          note: order.note || `Đơn hàng từ UOM Website: ${order.orderNumber}`,
+          line_items: items.map((item) => ({
+            title: item.productTitle || 'Sản phẩm',
             price: item.priceVND,
             quantity: item.quantity,
           })),
           shipping_address: {
-            first_name: dto.customerName,
-            phone: dto.phoneNumber,
-            address1: dto.shippingAddress,
+            first_name: order.customerName,
+            phone: order.phoneNumber,
+            address1: order.shippingAddress,
             city: 'Vietnam',
             country_name: 'Vietnam',
           },
@@ -247,17 +322,13 @@ export class OrderService {
       const sapoOrder = await this.sapoService.pushOrderToSapo(sapoPayload)
 
       if (sapoOrder && sapoOrder.id) {
-        const cleanSapoNumber = String(
-          sapoOrder.order_number || sapoOrder.name || '',
-        )
+        const cleanSapoNumber = String(sapoOrder.order_number || sapoOrder.name || '')
           .replace('#', '')
           .trim()
-        const finalOrderNumber = cleanSapoNumber
-          ? `UOM-${cleanSapoNumber}`
-          : orderNumber
+        const finalOrderNumber = cleanSapoNumber ? `UOM-${cleanSapoNumber}` : order.orderNumber
 
         await this.prisma.order.update({
-          where: { id: newOrder.id },
+          where: { id: order.id },
           data: {
             orderNumber: finalOrderNumber,
             sapoOrderId: String(sapoOrder.id),
@@ -271,16 +342,9 @@ export class OrderService {
       }
     } catch (sapoError: any) {
       this.logger.error(
-        `Đơn hàng #${orderNumber} tạo thành công nhưng đẩy sang Sapo thất bại: ${sapoError.message}`,
+        `Đơn hàng #${order.orderNumber} đẩy sang Sapo thất bại: ${sapoError.message}`,
       )
-      // Không throw error để khách vẫn hoàn tất đơn trên web, Sapo có thể retry
     }
-
-    const resultOrder = await this.getOrderByIdOrNumber(newOrder.id)
-    this.mailService.sendOrderConfirmation(resultOrder as any).catch((err) => {
-      this.logger.warn(`Lỗi gửi mail sau khi checkout đơn ${resultOrder.orderNumber}: ${err.message}`)
-    })
-    return { ...resultOrder, paymentAccessToken: createOrderAccessToken(resultOrder.id, accessSecret) }
   }
 
   /**
@@ -695,6 +759,9 @@ export class OrderService {
       `Khách hàng đã tải ảnh chuyển khoản cho đơn #${updatedOrder.orderNumber}: ${uploadResult.url}`,
     )
 
+    // Đẩy đơn sang Sapo sau khi khách đã gửi biên nhận chuyển khoản (nếu chưa từng đẩy)
+    await this.syncOrderToSapoIfNeeded(updatedOrder)
+
     // Gửi email xác nhận đã nhận biên lai chuyển khoản
     this.mailService.sendOrderConfirmation(updatedOrder as any).catch((err) => {
       this.logger.warn(`Lỗi gửi mail sau khi upload bill đơn ${updatedOrder.orderNumber}: ${err.message}`)
@@ -730,10 +797,20 @@ export class OrderService {
       data: { transferClaimedAt: order.transferClaimedAt || new Date(), paymentStatus: 'pending_approval' },
       include: { items: { where: { deletedAt: null } } },
     })
+
+    // Đẩy đơn sang Sapo ngay khi khách bấm "Xác nhận đã chuyển khoản"
+    await this.syncOrderToSapoIfNeeded(updated)
+
+    const refreshed =
+      (await this.prisma.order.findUnique({
+        where: { id: order.id },
+        include: { items: { where: { deletedAt: null } } },
+      })) || updated
+
     const secret = this.getOrderAccessSecret()
     return {
-      ...updated,
-      paymentAccessToken: createOrderAccessToken(updated.id, secret),
+      ...refreshed,
+      paymentAccessToken: createOrderAccessToken(refreshed.id, secret),
     }
   }
 

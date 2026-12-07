@@ -30,6 +30,12 @@ import {
   type CustomerShippingAddress,
 } from '@/lib/customer-store'
 import { api } from '@/lib/api'
+import {
+  isValidVietnamesePhone,
+  normalizeVietnamesePhone,
+  sanitizePhoneInput,
+  VN_PHONE_ERROR_MESSAGE,
+} from '@/lib/vn-phone'
 
 interface CustomerProfileModalProps {
   isOpen: boolean
@@ -55,13 +61,14 @@ function formatApiError(err: any, fallback: string): string {
 
 export function CustomerProfileModal({ isOpen, onClose }: CustomerProfileModalProps) {
   const locale = useLocale()
-  const { customer, setCustomerAuth, updateCustomer, accessToken, logout } = useCustomerStore()
+  const { customer, isAuthenticated, setCustomerAuth, updateCustomer, accessToken, logout } = useCustomerStore()
 
   const [activeTab, setActiveTab] = useState<'profile' | 'password'>('profile')
 
   // Profile form state
   const [fullName, setFullName] = useState('')
   const [addresses, setAddresses] = useState<CustomerShippingAddress[]>([])
+  const [isLoadingAddresses, setIsLoadingAddresses] = useState(false)
   const [isSavingProfile, setIsSavingProfile] = useState(false)
 
   // Add / Edit shipping address inline form
@@ -90,67 +97,59 @@ export function CustomerProfileModal({ isOpen, onClose }: CustomerProfileModalPr
   }, [customer, isOpen])
 
   useEffect(() => {
-    if (!isOpen || !accessToken) return
+    if (!isOpen || !isAuthenticated) return
     let cancelled = false
-    api
-      .customerGetMe()
-      .then((fresh) => {
-        if (cancelled || !fresh) return
-        updateCustomer(fresh)
-        setFullName(fresh.fullName || '')
-        setAddresses(getCustomerShippingAddresses(fresh))
+    setIsLoadingAddresses(true)
+    Promise.all([
+      api.customerGetMe().catch(() => null),
+      api.customerGetShippingAddresses().catch(() => null),
+    ])
+      .then(([freshMe, freshList]) => {
+        if (cancelled) return
+        const resolvedList = Array.isArray(freshList)
+          ? freshList
+          : freshMe
+          ? getCustomerShippingAddresses(freshMe)
+          : null
+
+        if (freshMe) {
+          setFullName(freshMe.fullName || '')
+          updateCustomer({
+            ...freshMe,
+            ...(resolvedList ? { shippingAddresses: resolvedList } : {}),
+          })
+        } else if (resolvedList) {
+          updateCustomer({ shippingAddresses: resolvedList })
+        }
+
+        if (resolvedList) {
+          setAddresses(
+            getCustomerShippingAddresses({
+              ...(freshMe || customer || { id: '', email: null, fullName: '' }),
+              shippingAddresses: resolvedList,
+            }),
+          )
+        }
       })
-      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingAddresses(false)
+      })
     return () => {
       cancelled = true
     }
-  }, [isOpen, accessToken, updateCustomer])
+  }, [isOpen, isAuthenticated])
 
   if (!isOpen || !customer) return null
 
-  const persistProfile = async (
-    nextFullName: string,
-    nextAddresses: CustomerShippingAddress[],
-    successMsg: string,
-  ) => {
-    setIsSavingProfile(true)
-    try {
-      const updated = await api.customerUpdateProfile({
-        fullName: nextFullName.trim(),
-        shippingAddresses: nextAddresses,
-      })
-
-      const normalizedAddresses = getCustomerShippingAddresses(updated)
-      const defaultAddr = normalizedAddresses.find((a) => a.isDefault) || normalizedAddresses[0]
-
-      if (accessToken) {
-        setCustomerAuth({
-          customer: {
-            ...customer,
-            ...updated,
-            fullName: updated.fullName || nextFullName.trim(),
-            phone: updated.phone ?? defaultAddr?.phone ?? null,
-            address: updated.address ?? defaultAddr?.address ?? null,
-            shippingAddresses: normalizedAddresses,
-          },
-          accessToken,
-        })
-      } else {
-        updateCustomer({
-          ...updated,
-          shippingAddresses: normalizedAddresses,
-        })
-      }
-
-      setAddresses(normalizedAddresses)
-      toast.success(successMsg)
-      return true
-    } catch (err: any) {
-      toast.error(formatApiError(err, 'Không thể cập nhật thông tin lúc này'))
-      return false
-    } finally {
-      setIsSavingProfile(false)
-    }
+  const syncAddressList = (nextRaw: CustomerShippingAddress[]) => {
+    const normalized = getCustomerShippingAddresses({ ...customer, shippingAddresses: nextRaw })
+    const defaultAddr = normalized.find((a) => a.isDefault) || normalized[0]
+    updateCustomer({
+      phone: defaultAddr?.phone ?? customer.phone ?? null,
+      address: defaultAddr?.address ?? null,
+      shippingAddresses: normalized,
+    })
+    setAddresses(normalized)
   }
 
   const handleUpdateFullName = async (e: React.FormEvent) => {
@@ -159,7 +158,30 @@ export function CustomerProfileModal({ isOpen, onClose }: CustomerProfileModalPr
       toast.error('Vui lòng nhập họ và tên')
       return
     }
-    await persistProfile(fullName, addresses, 'Đã cập nhật thông tin tài khoản thành công!')
+    setIsSavingProfile(true)
+    try {
+      const updated = await api.customerUpdateProfile({
+        fullName: fullName.trim(),
+      })
+      if (accessToken) {
+        setCustomerAuth({
+          customer: {
+            ...customer,
+            ...updated,
+            fullName: updated.fullName || fullName.trim(),
+            shippingAddresses: getCustomerShippingAddresses(updated),
+          },
+          accessToken,
+        })
+      } else {
+        updateCustomer({ ...updated, fullName: updated.fullName || fullName.trim() })
+      }
+      toast.success('Đã cập nhật họ tên thành công!')
+    } catch (err: any) {
+      toast.error(formatApiError(err, 'Không thể cập nhật thông tin lúc này'))
+    } finally {
+      setIsSavingProfile(false)
+    }
   }
 
   const openNewAddressForm = () => {
@@ -183,7 +205,7 @@ export function CustomerProfileModal({ isOpen, onClose }: CustomerProfileModalPr
   }
 
   const handleSaveAddress = async () => {
-    const cleanPhone = addrPhone.trim()
+    const cleanPhone = normalizeVietnamesePhone(addrPhone)
     const cleanAddress = addrText.trim()
     const cleanRecipient = addrRecipientName.trim() || fullName.trim() || customer.fullName || ''
 
@@ -195,70 +217,65 @@ export function CustomerProfileModal({ isOpen, onClose }: CustomerProfileModalPr
       toast.error('Vui lòng nhập số điện thoại nhận hàng')
       return
     }
+    if (!isValidVietnamesePhone(cleanPhone)) {
+      toast.error(VN_PHONE_ERROR_MESSAGE)
+      return
+    }
     if (!cleanAddress) {
       toast.error('Vui lòng nhập địa chỉ giao hàng chi tiết')
       return
     }
 
-    const nextItem: CustomerShippingAddress = {
-      id: editingAddressId || `addr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      label: addrLabel.trim(),
-      recipientName: cleanRecipient,
-      phone: cleanPhone,
-      address: cleanAddress,
-      isDefault: addrIsDefault || addresses.length === 0,
-    }
+    setIsSavingProfile(true)
+    try {
+      const payload = {
+        label: addrLabel.trim(),
+        recipientName: cleanRecipient,
+        phone: cleanPhone,
+        address: cleanAddress,
+        isDefault: addrIsDefault || addresses.length === 0,
+      }
+      const res = editingAddressId
+        ? await api.customerUpdateShippingAddress(editingAddressId, payload)
+        : await api.customerCreateShippingAddress(payload)
 
-    let nextList: CustomerShippingAddress[]
-    if (editingAddressId) {
-      nextList = addresses.map((item) => (item.id === editingAddressId ? nextItem : item))
-    } else {
-      nextList = [...addresses, nextItem]
-    }
-
-    if (nextItem.isDefault) {
-      nextList = nextList.map((item) => ({
-        ...item,
-        isDefault: item.id === nextItem.id,
-      }))
-    } else if (!nextList.some((item) => item.isDefault) && nextList.length > 0) {
-      nextList = nextList.map((item, idx) => ({ ...item, isDefault: idx === 0 }))
-    }
-
-    const ok = await persistProfile(
-      fullName || customer.fullName || cleanRecipient,
-      nextList,
-      editingAddressId ? 'Đã cập nhật địa chỉ giao hàng!' : 'Đã thêm địa chỉ giao hàng mới!',
-    )
-    if (ok) {
+      syncAddressList(res.shippingAddresses || [])
+      toast.success(
+        editingAddressId ? 'Đã cập nhật địa chỉ giao hàng!' : 'Đã thêm địa chỉ giao hàng mới!',
+      )
       setIsAddressFormOpen(false)
       setEditingAddressId(null)
+    } catch (err: any) {
+      toast.error(formatApiError(err, 'Không thể lưu địa chỉ giao hàng lúc này'))
+    } finally {
+      setIsSavingProfile(false)
     }
   }
 
   const handleSetDefaultAddress = async (id: string) => {
-    const nextList = addresses.map((item) => ({
-      ...item,
-      isDefault: item.id === id,
-    }))
-    await persistProfile(
-      fullName || customer.fullName || '',
-      nextList,
-      'Đã đặt làm thông tin giao hàng hiện tại!',
-    )
+    setIsSavingProfile(true)
+    try {
+      const res = await api.customerSetDefaultShippingAddress(id)
+      syncAddressList(res.shippingAddresses || [])
+      toast.success('Đã đặt làm thông tin giao hàng hiện tại!')
+    } catch (err: any) {
+      toast.error(formatApiError(err, 'Không thể cập nhật địa chỉ mặc định'))
+    } finally {
+      setIsSavingProfile(false)
+    }
   }
 
   const handleDeleteAddress = async (id: string) => {
-    const remaining = addresses.filter((item) => item.id !== id)
-    const nextList =
-      remaining.length > 0 && !remaining.some((item) => item.isDefault)
-        ? remaining.map((item, idx) => ({ ...item, isDefault: idx === 0 }))
-        : remaining
-    await persistProfile(
-      fullName || customer.fullName || '',
-      nextList,
-      'Đã xóa địa chỉ giao hàng!',
-    )
+    setIsSavingProfile(true)
+    try {
+      const res = await api.customerDeleteShippingAddress(id)
+      syncAddressList(res.shippingAddresses || [])
+      toast.success('Đã xóa địa chỉ giao hàng!')
+    } catch (err: any) {
+      toast.error(formatApiError(err, 'Không thể xóa địa chỉ giao hàng'))
+    } finally {
+      setIsSavingProfile(false)
+    }
   }
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -510,13 +527,24 @@ export function CustomerProfileModal({ isOpen, onClose }: CustomerProfileModalPr
                       <div className="relative">
                         <input
                           type="tel"
+                          inputMode="tel"
+                          maxLength={14}
                           value={addrPhone}
-                          onChange={(e) => setAddrPhone(e.target.value)}
-                          placeholder="0912 345 678"
-                          className="w-full border border-stone-200 bg-white px-3 py-2 pl-8 text-xs text-[#4A4238] focus:outline-none focus:border-[#4A4238]"
+                          onChange={(e) => setAddrPhone(sanitizePhoneInput(e.target.value))}
+                          placeholder="0912345678"
+                          className={`w-full border bg-white px-3 py-2 pl-8 text-xs text-[#4A4238] focus:outline-none ${
+                            addrPhone.trim() && !isValidVietnamesePhone(addrPhone)
+                              ? 'border-red-400 focus:border-red-500'
+                              : 'border-stone-200 focus:border-[#4A4238]'
+                          }`}
                         />
                         <Phone className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-2.5 pointer-events-none" />
                       </div>
+                      {addrPhone.trim() && !isValidVietnamesePhone(addrPhone) && (
+                        <p className="mt-1 text-[10px] text-red-500">
+                          Nhập đúng số điện thoại Việt Nam (10 chữ số, bắt đầu bằng 03, 05, 07, 08, 09)
+                        </p>
+                      )}
                     </div>
 
                     <div>
@@ -569,7 +597,11 @@ export function CustomerProfileModal({ isOpen, onClose }: CustomerProfileModalPr
                 )}
 
                 {/* Saved Addresses List */}
-                {addresses.length === 0 ? (
+                {isLoadingAddresses && addresses.length === 0 ? (
+                  <div className="border border-stone-200 bg-[#FAF9F5]/60 rounded-xs p-4 text-center text-xs text-stone-500 font-light">
+                    Đang tải sổ địa chỉ giao hàng...
+                  </div>
+                ) : addresses.length === 0 ? (
                   <div className="border border-dashed border-stone-200 rounded-xs p-4 text-center text-xs text-stone-500 font-light">
                     Chưa có địa chỉ giao hàng nào được lưu. Bấm <strong>Thêm mới</strong> để tạo sổ địa chỉ cho các đơn hàng sau.
                   </div>

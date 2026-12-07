@@ -1,25 +1,40 @@
-import { ValidationPipe } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { JwtService } from '@nestjs/jwt'
 import { PrismaService } from '../prisma/prisma.service'
 import { RedisService } from '../redis/redis.service'
 import { CustomerAuthService } from './customer-auth.service'
-import { UpdateCustomerProfileDto } from './dto/customer-profile.dto'
 
-describe('CustomerAuthService shipping addresses', () => {
-  const pipe = new ValidationPipe({
-    transform: true,
-    whitelist: true,
-    forbidNonWhitelisted: true,
-    transformOptions: { enableImplicitConversion: true },
-  })
-  const parse = (input: object): Promise<UpdateCustomerProfileDto> =>
-    pipe.transform(input, { type: 'body', metatype: UpdateCustomerProfileDto })
+describe('CustomerAuthService append-only shipping address history', () => {
+  const customerFindFirst = jest.fn()
+  const customerUpdate = jest.fn()
+  const addrFindMany = jest.fn()
+  const addrFindFirst = jest.fn()
+  const addrCount = jest.fn()
+  const addrCreate = jest.fn()
+  const addrUpdate = jest.fn()
+  const addrUpdateMany = jest.fn()
+  const addrDelete = jest.fn()
 
-  const findFirst = jest.fn()
-  const update = jest.fn()
+  const txMock = {
+    customerShippingAddress: {
+      findMany: addrFindMany,
+      findFirst: addrFindFirst,
+      count: addrCount,
+      create: addrCreate,
+      update: addrUpdate,
+      updateMany: addrUpdateMany,
+      delete: addrDelete,
+    },
+  }
+
+  const prismaMock = {
+    customer: { findFirst: customerFindFirst, update: customerUpdate },
+    customerShippingAddress: txMock.customerShippingAddress,
+    $transaction: jest.fn((fn: (tx: typeof txMock) => Promise<any>) => fn(txMock)),
+  }
+
   const service = new CustomerAuthService(
-    { customer: { findFirst, update } } as unknown as PrismaService,
+    prismaMock as unknown as PrismaService,
     {} as unknown as RedisService,
     {} as unknown as JwtService,
     {} as unknown as ConfigService,
@@ -29,112 +44,166 @@ describe('CustomerAuthService shipping addresses', () => {
     jest.clearAllMocks()
   })
 
-  it('auto-normalizes legacy phone and address in getProfile', async () => {
-    findFirst.mockResolvedValue({
+  it('ignores incomplete legacy customer phone when address is empty', async () => {
+    customerFindFirst.mockResolvedValue({
       id: 'cust_1',
-      email: 'user@example.com',
-      fullName: 'Nguyen Van A',
-      phone: '0901234567',
-      address: '123 Le Loi, Q1, TP.HCM',
+      email: 'fuc@example.com',
+      fullName: 'Fuc Nguyen',
+      phone: '0774455659',
+      address: '',
       shippingAddresses: null,
       avatarUrl: null,
       authProvider: 'LOCAL',
       createdAt: new Date(),
     })
+    addrFindMany.mockResolvedValue([])
+    addrCount.mockResolvedValue(0)
 
     const profile = await service.getProfile('cust_1')
-    expect(profile.shippingAddresses).toEqual([
+    expect(profile.shippingAddresses).toEqual([])
+    expect(addrCreate).not.toHaveBeenCalled()
+  })
+
+  it('creates a BRAND NEW record on update and archives the old one (never overwrites or hard-deletes)', async () => {
+    addrFindFirst.mockResolvedValue({
+      id: 'addr_v1',
+      customerId: 'cust_1',
+      label: 'Nhà cũ',
+      recipientName: 'Fuc Nguyen',
+      phone: '0774455659',
+      address: '10 Le Loi',
+      isDefault: true,
+      deletedAt: null,
+    })
+    addrCreate.mockResolvedValue({
+      id: 'addr_v2',
+      customerId: 'cust_1',
+      label: 'Nhà mới',
+      recipientName: 'Fuc Nguyen',
+      phone: '0999888777',
+      address: '20 Nguyen Hue',
+      isDefault: true,
+      previousId: 'addr_v1',
+      action: 'UPDATED',
+    })
+    addrCount.mockResolvedValue(1)
+    addrFindMany.mockResolvedValue([
       {
-        id: 'primary',
-        label: 'Mặc định',
-        recipientName: 'Nguyen Van A',
-        phone: '0901234567',
-        address: '123 Le Loi, Q1, TP.HCM',
+        id: 'addr_v2',
+        label: 'Nhà mới',
+        recipientName: 'Fuc Nguyen',
+        phone: '0999888777',
+        address: '20 Nguyen Hue',
         isDefault: true,
       },
     ])
-  })
+    customerUpdate.mockResolvedValue({})
 
-  it('saves multiple shipping addresses and syncs default phone/address', async () => {
-    findFirst.mockResolvedValue({
-      id: 'cust_1',
-      fullName: 'Nguyen Van A',
-      phone: '0901234567',
-      address: 'Old Address',
-      shippingAddresses: null,
+    const res = await service.updateShippingAddress('cust_1', 'addr_v1', {
+      label: 'Nhà mới',
+      recipientName: 'Fuc Nguyen',
+      phone: '0999888777',
+      address: '20 Nguyen Hue',
+      isDefault: true,
     })
 
-    const dto = await parse({
-      fullName: 'Nguyen Van A',
-      shippingAddresses: [
-        {
-          id: 'home',
-          label: 'Nhà riêng',
-          recipientName: 'Nguyen Van A',
-          phone: '0901234567',
-          address: '123 Le Loi, Q1',
-          isDefault: false,
-        },
-        {
-          id: 'office',
-          label: 'Văn phòng',
-          recipientName: 'Nguyen Van B',
-          phone: '0988777666',
-          address: '456 Nguyen Hue, Q1',
-          isDefault: true,
-        },
-      ],
-    })
-
-    update.mockImplementation(({ data }) =>
-      Promise.resolve({
-        id: 'cust_1',
-        email: 'user@example.com',
-        fullName: data.fullName,
-        phone: data.phone,
-        address: data.address,
-        shippingAddresses: data.shippingAddresses,
-        avatarUrl: null,
-        authProvider: 'LOCAL',
-        createdAt: new Date(),
-      }),
-    )
-
-    const result = await service.updateProfile('cust_1', dto)
-    expect(update).toHaveBeenCalledWith(
+    expect(addrCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          phone: '0988777666',
-          address: '456 Nguyen Hue, Q1',
+          previousId: 'addr_v1',
+          action: 'UPDATED',
+          phone: '0999888777',
+          address: '20 Nguyen Hue',
         }),
       }),
     )
-    expect(result.shippingAddresses).toHaveLength(2)
-    expect(result.shippingAddresses.filter((item) => item.isDefault)).toHaveLength(1)
-    expect(result.shippingAddresses[1].isDefault).toBe(true)
+    expect(addrUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'addr_v1' },
+        data: expect.objectContaining({
+          isDefault: false,
+          replacedById: 'addr_v2',
+          deletedAt: expect.any(Date),
+        }),
+      }),
+    )
+    expect(addrDelete).not.toHaveBeenCalled()
+    expect(res.address.id).toBe('addr_v2')
   })
 
-  it('rejects shipping address items missing phone or address', async () => {
-    findFirst.mockResolvedValue({
-      id: 'cust_1',
-      fullName: 'Nguyen Van A',
-      phone: null,
-      address: null,
-      shippingAddresses: [],
-    })
+  it('soft-deletes on deleteShippingAddress and never hard-deletes from DB', async () => {
+    addrFindFirst
+      .mockResolvedValueOnce({
+        id: 'addr_v2',
+        customerId: 'cust_1',
+        isDefault: true,
+        deletedAt: null,
+      })
+      .mockResolvedValueOnce(null)
+    addrFindMany.mockResolvedValue([])
+    customerUpdate.mockResolvedValue({})
 
-    const dto = await parse({
-      shippingAddresses: [
-        {
-          id: 'bad',
-          recipientName: 'Nguyen Van A',
-          phone: '   ',
-          address: '123 Le Loi',
-          isDefault: true,
-        },
-      ],
-    })
+    await service.deleteShippingAddress('cust_1', 'addr_v2')
 
-    await expect(service.updateProfile('cust_1', dto)).rejects.toMatchObject({ status: 400 })
+    expect(addrUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'addr_v2' },
+        data: expect.objectContaining({
+          isDefault: false,
+          action: 'DELETED',
+          deletedAt: expect.any(Date),
+        }),
+      }),
+    )
+    expect(addrDelete).not.toHaveBeenCalled()
+  })
+
+  it('rejects text or non-Vietnamese phone numbers and normalizes +84 format', async () => {
+    customerFindFirst.mockResolvedValue({ id: 'cust_1', fullName: 'Fuc Nguyen' })
+
+    await expect(
+      service.createShippingAddress('cust_1', {
+        recipientName: 'Fuc Nguyen',
+        phone: 'abc1234567',
+        address: '10 Le Loi',
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+
+    await expect(
+      service.createShippingAddress('cust_1', {
+        recipientName: 'Fuc Nguyen',
+        phone: '012312321312312',
+        address: '10 Le Loi',
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+
+    addrCount.mockResolvedValue(0)
+    addrCreate.mockResolvedValue({
+      id: 'addr_vn',
+      label: null,
+      recipientName: 'Fuc Nguyen',
+      phone: '0912345678',
+      address: '10 Le Loi',
+      isDefault: true,
+      action: 'CREATED',
+    })
+    addrFindMany.mockResolvedValue([
+      {
+        id: 'addr_vn',
+        label: null,
+        recipientName: 'Fuc Nguyen',
+        phone: '0912345678',
+        address: '10 Le Loi',
+        isDefault: true,
+      },
+    ])
+    customerUpdate.mockResolvedValue({})
+
+    const created = await service.createShippingAddress('cust_1', {
+      recipientName: 'Fuc Nguyen',
+      phone: '+84 912 345 678',
+      address: '10 Le Loi',
+    })
+    expect(created.address.phone).toBe('0912345678')
   })
 })

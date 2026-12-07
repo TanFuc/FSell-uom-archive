@@ -10,8 +10,8 @@ export class CreateOrderCheckoutDto {
   itemIds?: string[]
 
   @IsEmail({}, { message: 'Email không đúng định dạng' })
-  @IsNotEmpty({ message: 'Email là bắt buộc' })
-  customerEmail: string
+  @IsOptional()
+  customerEmail?: string
 
   @IsString({ message: 'Họ tên là bắt buộc' })
   @IsNotEmpty({ message: 'Họ tên là bắt buộc' })

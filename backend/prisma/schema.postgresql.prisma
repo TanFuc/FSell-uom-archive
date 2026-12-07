@@ -212,10 +212,36 @@ model Customer {
   hardDeletedAt DateTime? // Hard delete timestamp
 
   // Relations
-  carts  Cart[]
-  orders Order[]
+  carts                  Cart[]
+  orders                 Order[]
+  shippingAddressRecords CustomerShippingAddress[]
 
   @@map("customers")
+}
+
+model CustomerShippingAddress {
+  id            String    @id @default(cuid())
+  customerId    String
+  label         String?
+  recipientName String
+  phone         String
+  address       String    @db.Text
+  isDefault     Boolean   @default(false)
+
+  // Immutable append-only audit trail (never hard-deleted)
+  previousId    String?
+  replacedById  String?
+  action        String    @default("CREATED")
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, deletedAt])
+  @@index([customerId, createdAt])
+  @@map("customer_shipping_addresses")
 }
 
 // ==============================================================================
@@ -423,8 +449,9 @@ model PaymentSettings {
   accountHolder       String?  @default("")
   transferInstruction String?  @db.Text
   transferTemplates   Json?
-  activeTemplateId    String?
-  note                String?  @db.Text
+  activeTemplateId      String?
+  syncUnpaidOrdersToSapo Boolean  @default(false)
+  note                  String?  @db.Text
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
   updatedBy           String?

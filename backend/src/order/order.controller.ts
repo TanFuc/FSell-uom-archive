@@ -31,7 +31,8 @@ export class OrderController {
   @Post('checkout')
   @RateLimit({ limit: 15, ttl: 60, blockDuration: 600 }) // Giới hạn checkout chống flood đơn ảo
   async checkout(@Body() dto: CreateOrderCheckoutDto, @Req() req: any) {
-    const customerId = req.user?.id || undefined
+    const authUser = this.orderService.extractUserFromRequest(req)
+    const customerId = req.user?.id || (authUser?.role === 'CUSTOMER' ? authUser.id : undefined)
     return this.orderService.checkout(dto, customerId)
   }
 

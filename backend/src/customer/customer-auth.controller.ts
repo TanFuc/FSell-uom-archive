@@ -3,7 +3,9 @@ import {
   Post,
   Get,
   Put,
+  Delete,
   Body,
+  Param,
   UseGuards,
   Req,
   Res,
@@ -17,7 +19,11 @@ import { ConfigService } from '@nestjs/config'
 import { CustomerAuthService } from './customer-auth.service'
 import { CustomerRegisterDto } from './dto/customer-register.dto'
 import { CustomerLoginDto } from './dto/customer-login.dto'
-import { UpdateCustomerProfileDto, ChangeCustomerPasswordDto } from './dto/customer-profile.dto'
+import {
+  UpdateCustomerProfileDto,
+  ChangeCustomerPasswordDto,
+  SaveShippingAddressDto,
+} from './dto/customer-profile.dto'
 import { CustomerAuthGuard } from './customer-auth.guard'
 import { RedisRateLimiterGuard } from '../common/guards/redis-rate-limiter.guard'
 import { RateLimit } from '../common/decorators/rate-limit.decorator'
@@ -45,6 +51,17 @@ export class CustomerAuthController {
     return this.customerAuthService.login(dto)
   }
 
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @RateLimit({ limit: 30, ttl: 60, blockDuration: 300 })
+  async refresh(@Body('refreshToken') refreshToken?: string, @Req() req?: any) {
+    const authHeader = req?.headers?.authorization || ''
+    const headerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : ''
+    return this.customerAuthService.refreshSession(refreshToken || headerToken)
+  }
+
   @Get('me')
   @UseGuards(CustomerAuthGuard)
   async getProfile(@Req() req: any) {
@@ -62,6 +79,46 @@ export class CustomerAuthController {
   @UseGuards(CustomerAuthGuard)
   async updateProfile(@Req() req: any, @Body() dto: UpdateCustomerProfileDto) {
     return this.customerAuthService.updateProfile(req.user.id, dto)
+  }
+
+  @Get('shipping-addresses')
+  @UseGuards(CustomerAuthGuard)
+  async getShippingAddresses(@Req() req: any) {
+    return this.customerAuthService.getActiveShippingAddresses(req.user.id)
+  }
+
+  @Get('shipping-addresses/history')
+  @UseGuards(CustomerAuthGuard)
+  async getShippingAddressHistory(@Req() req: any) {
+    return this.customerAuthService.getShippingAddressHistory(req.user.id)
+  }
+
+  @Post('shipping-addresses')
+  @UseGuards(CustomerAuthGuard)
+  async createShippingAddress(@Req() req: any, @Body() dto: SaveShippingAddressDto) {
+    return this.customerAuthService.createShippingAddress(req.user.id, dto)
+  }
+
+  @Put('shipping-addresses/:id')
+  @UseGuards(CustomerAuthGuard)
+  async updateShippingAddress(
+    @Req() req: any,
+    @Param('id') addressId: string,
+    @Body() dto: SaveShippingAddressDto,
+  ) {
+    return this.customerAuthService.updateShippingAddress(req.user.id, addressId, dto)
+  }
+
+  @Put('shipping-addresses/:id/default')
+  @UseGuards(CustomerAuthGuard)
+  async setDefaultShippingAddress(@Req() req: any, @Param('id') addressId: string) {
+    return this.customerAuthService.setDefaultShippingAddress(req.user.id, addressId)
+  }
+
+  @Delete('shipping-addresses/:id')
+  @UseGuards(CustomerAuthGuard)
+  async deleteShippingAddress(@Req() req: any, @Param('id') addressId: string) {
+    return this.customerAuthService.deleteShippingAddress(req.user.id, addressId)
   }
 
   @Put('change-password')

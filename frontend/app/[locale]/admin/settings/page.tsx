@@ -56,6 +56,7 @@ export default function SettingsPage() {
       'Vui lòng ghi rõ nội dung chuyển khoản là [Mã đơn hàng] để hệ thống xử lý nhanh chóng.',
     transferTemplates: [] as { id: string; name: string; content: string }[],
     activeTemplateId: '',
+    syncUnpaidOrdersToSapo: false,
   })
   const [savedPaymentSettings, setSavedPaymentSettings] = useState<typeof paymentSettings | null>(null)
   const [isSavingPayment, setIsSavingPayment] = useState(false)
@@ -103,6 +104,7 @@ export default function SettingsPage() {
             transferTemplates:
               Array.isArray(payment.transferTemplates) ? payment.transferTemplates : [],
             activeTemplateId: payment.activeTemplateId || '',
+            syncUnpaidOrdersToSapo: Boolean(payment.syncUnpaidOrdersToSapo),
           }
           setPaymentSettings(loaded)
           setSavedPaymentSettings(loaded)
@@ -532,6 +534,37 @@ export default function SettingsPage() {
                 >
                   Thêm mẫu
                 </Button>
+              </div>
+
+              <div className="space-y-3 border-t border-neutral-200 pt-5">
+                <h3 className="text-sm font-semibold text-[#4A4238]">
+                  {locale === 'vi' ? 'Đồng bộ đơn hàng sang Sapo' : 'Sapo order sync'}
+                </h3>
+                <label className="flex items-start gap-3 rounded-sm border border-neutral-200 bg-neutral-50/70 p-3.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={paymentSettings.syncUnpaidOrdersToSapo}
+                    onChange={(event) =>
+                      setPaymentSettings((prev) => ({
+                        ...prev,
+                        syncUnpaidOrdersToSapo: event.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 h-4 w-4 accent-[#4A4238]"
+                  />
+                  <span className="space-y-1 text-xs">
+                    <span className="block font-semibold text-[#4A4238]">
+                      {locale === 'vi'
+                        ? 'Luôn nhận / gửi đơn hàng chưa chuyển khoản sang Sapo'
+                        : 'Always send unpaid orders to Sapo'}
+                    </span>
+                    <span className="block text-neutral-500 leading-relaxed">
+                      {locale === 'vi'
+                        ? 'Mặc định tắt: chỉ gửi đơn sang Sapo khi khách bấm "Xác nhận đã chuyển khoản" hoặc tải lên biên lai chuyển khoản.'
+                        : 'Off by default: only push orders to Sapo after the customer confirms transfer or uploads payment proof.'}
+                    </span>
+                  </span>
+                </label>
               </div>
 
               <div className="space-y-3 border-t border-neutral-200 pt-5">
